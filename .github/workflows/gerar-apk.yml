@@ -1,0 +1,97 @@
+# Gera o APK do app (Android) automaticamente.
+# Roda sozinho a cada alteracao enviada ao repositorio, ou manualmente em Actions > Gerar APK > Run workflow.
+# O APK fica disponivel em: Releases (pagina do repositorio) > arquivo GestaoOpenBar.apk
+
+name: Gerar APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Encontrar a pasta do app
+        run: |
+          if [ -f index.html ]; then APP="$GITHUB_WORKSPACE"; else APP="$(dirname "$(find "$GITHUB_WORKSPACE" -name index.html -not -path '*/node_modules/*' | head -n 1)")"; fi
+          if [ ! -f "$APP/app.js" ]; then echo "Nao encontrei index.html e app.js no repositorio"; exit 1; fi
+          echo "Pasta do app: $APP"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+
+      - name: Instalar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Instalar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Instalar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Montar o projeto Android (Capacitor)
+        run: |
+          B="$RUNNER_TEMP/build"
+          mkdir -p "$B/www/vendor"
+          cp "$APP/index.html" "$APP/app.js" "$APP/config.js" "$APP/manifest.json" "$APP/sw.js" "$B/www/"
+          cp -r "$APP/icons" "$B/www/"
+          cd "$B"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @supabase/supabase-js@2.112.3
+          cp node_modules/@supabase/supabase-js/dist/umd/supabase.js www/vendor/supabase.js
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.bryanfmorais.gestaoopenbar",
+            "appName": "Gest\u00e3o Open Bar",
+            "webDir": "www"
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
+          echo "B=$B" >> "$GITHUB_ENV"
+
+      - name: Icones e tela de abertura
+        run: |
+          cd "$B/android/app/src/main/res"
+          find . -name 'ic_launcher.png' -exec cp "$APP/icons/icon-512.png" {} \;
+          find . -name 'ic_launcher_round.png' -exec cp "$APP/icons/icon-512.png" {} \;
+          find . -name 'ic_launcher_foreground.png' -exec cp "$APP/icons/icon-maskable-512.png" {} \;
+          if [ -f "$APP/android-config/splash.png" ]; then find . -name 'splash.png' -exec cp "$APP/android-config/splash.png" {} \; ; fi
+          if [ -f values/ic_launcher_background.xml ]; then sed -i 's/#FFFFFF/#1F2A44/I' values/ic_launcher_background.xml; fi
+
+      - name: Gerar o APK
+        run: |
+          mkdir -p ~/.android
+          if [ -f "$APP/android-config/debug.keystore" ]; then cp "$APP/android-config/debug.keystore" ~/.android/debug.keystore; fi
+          cd "$B/android"
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/GestaoOpenBar.apk"
+
+      - name: Guardar o APK (Actions)
+        uses: actions/upload-artifact@v4
+        with:
+          name: GestaoOpenBar-apk
+          path: GestaoOpenBar.apk
+
+      - name: Publicar em Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Gestao Open Bar v${{ github.run_number }}
+          body: |
+            Baixe o arquivo GestaoOpenBar.apk abaixo no celular e abra para instalar.
+            Se ja tiver uma versao instalada, ela e atualizada sem perder o login.
+          files: GestaoOpenBar.apk
+          make_latest: true
