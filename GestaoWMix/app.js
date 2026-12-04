@@ -2199,6 +2199,7 @@ document.addEventListener('keydown', e => {
   if (TABS.includes(h) && h !== 'inicio') { history.pushState({ nivel: 1 }, '', '#' + h); tab = h; }
 })();
 render();
+window.__appOk = true;
 if (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url) {
   state.mode = 'cloud'; store = SupaStore; state.ready = false; updSync();
   app.innerHTML = '<div class="empty">Conectando…</div>';
