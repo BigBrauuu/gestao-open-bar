@@ -19,6 +19,46 @@ create table if not exists public.eventos (id text primary key, data jsonb not n
 create table if not exists public.gastos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.config (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 
+-- Corrige tabelas que ja existiam com estrutura diferente (acrescenta colunas que faltam)
+do $$
+declare
+t text;
+tipo text;
+begin
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'config'] loop
+-- cria a tabela se ainda nao existir
+execute format('create table if not exists public.%I (id text primary key, data jsonb not null default ''{}''::jsonb, atualizado_em timestamptz not null default now())', t);
+-- colunas que o app precisa
+execute format('alter table public.%I add column if not exists data jsonb not null default ''{}''::jsonb', t);
+execute format('alter table public.%I add column if not exists atualizado_em timestamptz not null default now()', t);
+-- o id precisa ser texto
+select data_type into tipo from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'id';
+if tipo is null then
+execute format('alter table public.%I add column id text', t);
+execute format('update public.%I set id = gen_random_uuid()::text where id is null', t);
+elsif tipo <> 'text' then
+execute format('alter table public.%I alter column id drop identity if exists', t);
+execute format('alter table public.%I alter column id drop default', t);
+execute format('alter table public.%I alter column id type text using id::text', t);
+end if;
+-- o id precisa ser unico (chave)
+if not exists (
+select 1 from pg_index i
+join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+where i.indrelid = format('public.%I', t)::regclass and i.indisunique and i.indnatts = 1 and a.attname = 'id'
+) then
+execute format('create unique index if not exists %I on public.%I (id)', t || '_id_unico', t);
+end if;
+-- colunas extras obrigatorias (criadas antes) deixam de ser obrigatorias, para o app conseguir gravar
+for tipo in select column_name from information_schema.columns
+where table_schema = 'public' and table_name = t and is_nullable = 'NO' and column_default is null
+and column_name not in ('id', 'data', 'atualizado_em') loop
+execute format('alter table public.%I alter column %I drop not null', t, tipo);
+end loop;
+end loop;
+end $$;
+
+
 -- Diz se quem esta logado digitou o codigo certo da equipe
 create or replace function public.sou_membro()
 returns boolean language sql stable security definer set search_path = '' as $$
@@ -100,3 +140,6 @@ execute format('alter publication supabase_realtime add table public.%I', t);
 end if;
 end loop;
 end $$;
+
+-- avisa o Data API para reler a estrutura das tabelas
+notify pgrst, 'reload schema';

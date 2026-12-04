@@ -87,6 +87,7 @@ async function loadSupabase() {
 // Mensagens de erro sempre em português simples. O texto técnico original fica guardado
 // só para o "Contate o Bryan".
 const ERROS_PT = [
+  [/sou_membro|PGRST202|PGRST205|42P01|could not find the (function|table)|does not exist|schema cache/i, 'O banco de dados precisa ser atualizado (falta rodar o supabase.sql novo). Contate o Bryan.'],
   [/invalid login credentials/i, 'E-mail ou senha incorretos.'],
   [/already registered|already exists/i, 'Já existe uma conta com esse e-mail. Use a aba Entrar.'],
   [/password should be at least|weak password/i, 'A senha precisa ter pelo menos 6 caracteres.'],
@@ -96,8 +97,7 @@ const ERROS_PT = [
   [/rate limit|too many/i, 'Muitas tentativas seguidas. Espere um minuto e tente de novo.'],
   [/jwt|token|session/i, 'Sua sessão precisa ser renovada. O app está tentando de novo sozinho.'],
   [/permission denied|row-level security|42501/i, 'Sem permissão para acessar os dados. Contate o Bryan.'],
-  [/failed to fetch|network|load failed|timeout|fetcherror|err_|offline|internet/i, 'Sem conexão com a internet.'],
-  [/sou_membro|PGRST202|could not find the function/i, 'O banco de dados precisa ser atualizado. Contate o Bryan.']
+  [/failed to fetch|network|load failed|timeout|fetcherror|err_|offline|internet/i, 'Sem conexão com a internet.']
 ];
 const traduz = m => { m = String((m && m.message) || m || ''); for (const [r, t] of ERROS_PT) if (r.test(m)) return t; return 'Algo deu errado. Tente de novo em instantes.'; };
 // erro de rede (sem internet, servidor inacessível) — esses o app resolve sozinho tentando de novo
@@ -109,6 +109,13 @@ const ehRede = e => {
 };
 const tecnico = e => { try { return String((e && (e.message || e.error_description)) || e || '').slice(0, 300); } catch (x) { return ''; } };
 
+// registros antigos ou incompletos não podem travar as telas
+function normaliza(c, o) {
+  if (c === 'compras') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], total: Number(o.total) || 0, data: typeof o.data === 'string' ? o.data : '' };
+  if (c === 'eventos') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], data: typeof o.data === 'string' ? o.data : '' };
+  if (c === 'produtos') return { ...o, nome: o.nome || 'Item sem nome', categoria: o.categoria === 'bebida' ? 'bebida' : 'componente', unidade: o.unidade || 'un' };
+  return o;
+}
 const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, config: {} });
 const SupaStore = {
   sb: null, server: vazioSrv(), outbox: [], muted: false, flushing: false, started: false, chan: null, retryT: null, recT: null,
@@ -324,7 +331,7 @@ const SupaStore = {
     const m = { config: { ...this.server.config } };
     COLS.forEach(c => m[c] = { ...(this.server[c] || {}) });
     this.outbox.forEach(op => this.aplicar(m, op));
-    COLS.forEach(c => state[c] = Object.values(m[c]));
+    COLS.forEach(c => state[c] = Object.values(m[c]).map(o => normaliza(c, o)));
     state.config = { ...DEFAULT_CONFIG, ...m.config };
     state.pending = this.outbox.length > 0;
     emit();
