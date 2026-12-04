@@ -112,6 +112,12 @@ jobs:
           AS="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
           if [ -n "$AS" ]; then "$AS" verify --print-certs "$GITHUB_WORKSPACE/GestaoWMix.apk" | grep -i sha-256 || true; fi
 
+      - name: Preparar o texto do que mudou
+        run: |
+          # O texto do aviso de atualizacao vem do arquivo NOVIDADES.md (escrito para quem usa o app).
+          if [ -f "$APP/NOVIDADES.md" ]; then cp "$APP/NOVIDADES.md" "$GITHUB_WORKSPACE/notas.md"; else echo "Melhorias e correcoes." > "$GITHUB_WORKSPACE/notas.md"; fi
+          cat "$GITHUB_WORKSPACE/notas.md"
+
       - name: Guardar o APK (Actions)
         uses: actions/upload-artifact@v4
         with:
@@ -123,6 +129,6 @@ jobs:
         with:
           tag_name: v${{ github.run_number }}
           name: Gestao WMix v${{ github.run_number }}
-          body: ${{ github.event.head_commit.message || 'Melhorias e correcoes.' }}
+          body_path: notas.md
           files: GestaoWMix.apk
           make_latest: true
