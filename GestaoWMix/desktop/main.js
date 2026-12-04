@@ -6,6 +6,8 @@ const fs = require('fs');
 const WWW = path.join(__dirname, 'www');
 
 if (!app.requestSingleInstanceLock()) app.quit();   // só uma janela aberta por vez
+// identificação do programa nas conexões só com letras sem acento (o "ã" de Gestão travava o login no Supabase)
+app.userAgentFallback = app.userAgentFallback.normalize('NFD').replace(/[^\x20-\x7E]/g, '');
 
 // preferências do programa (zoom)
 const ARQ_PREF = () => path.join(app.getPath('userData'), 'preferencias.json');
