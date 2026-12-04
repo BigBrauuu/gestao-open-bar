@@ -1,6 +1,6 @@
 # Gera o APK do app (Android) automaticamente.
 # Roda sozinho a cada alteracao enviada ao repositorio, ou manualmente em Actions > Gerar APK > Run workflow.
-# O APK fica disponivel em: Releases (pagina do repositorio) > arquivo GestaoOpenBar.apk
+# O APK fica disponivel em: Releases (pagina do repositorio) > arquivo GestaoWMix.apk
 
 name: Gerar APK
 
@@ -53,6 +53,7 @@ jobs:
           B="$RUNNER_TEMP/build"
           mkdir -p "$B/www/vendor"
           cp "$APP/index.html" "$APP/app.js" "$APP/config.js" "$APP/manifest.json" "$APP/sw.js" "$B/www/"
+          echo "window.APP_VERSAO = ${{ github.run_number }};" > "$B/www/versao.js"
           cp -r "$APP/icons" "$B/www/"
           cd "$B"
           npm init -y > /dev/null
@@ -61,7 +62,7 @@ jobs:
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.bryanfmorais.gestaoopenbar",
-            "appName": "Gest\u00e3o Open Bar",
+            "appName": "Gest\u00e3o WMix",
             "webDir": "www"
           }
           EOF
@@ -83,23 +84,23 @@ jobs:
           mkdir -p ~/.android
           if [ -f "$APP/android-config/debug.keystore" ]; then cp "$APP/android-config/debug.keystore" ~/.android/debug.keystore; fi
           cd "$B/android"
+          sed -i -E 's/versionCode [0-9]+/versionCode ${{ github.run_number }}/; s/versionName "[^"]*"/versionName "${{ github.run_number }}"/' app/build.gradle
+          grep -E 'versionCode|versionName' app/build.gradle
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/GestaoOpenBar.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/GestaoWMix.apk"
 
       - name: Guardar o APK (Actions)
         uses: actions/upload-artifact@v4
         with:
-          name: GestaoOpenBar-apk
-          path: GestaoOpenBar.apk
+          name: GestaoWMix-apk
+          path: GestaoWMix.apk
 
       - name: Publicar em Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
-          name: Gestao Open Bar v${{ github.run_number }}
-          body: |
-            Baixe o arquivo GestaoOpenBar.apk abaixo no celular e abra para instalar.
-            Se ja tiver uma versao instalada, ela e atualizada sem perder o login.
-          files: GestaoOpenBar.apk
+          name: Gestao WMix v${{ github.run_number }}
+          body: ${{ github.event.head_commit.message || 'Melhorias e correcoes.' }}
+          files: GestaoWMix.apk
           make_latest: true
