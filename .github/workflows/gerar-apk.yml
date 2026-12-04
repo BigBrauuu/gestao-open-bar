@@ -17,28 +17,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Baixar o codigo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Encontrar a pasta do app
         run: |
+          echo "Arquivos no repositorio:"; find "$GITHUB_WORKSPACE" -maxdepth 3 -not -path '*/.git*' | head -n 40
           if [ -f index.html ]; then APP="$GITHUB_WORKSPACE"; else APP="$(dirname "$(find "$GITHUB_WORKSPACE" -name index.html -not -path '*/node_modules/*' | head -n 1)")"; fi
           if [ ! -f "$APP/app.js" ]; then echo "Nao encontrei index.html e app.js no repositorio"; exit 1; fi
           echo "Pasta do app: $APP"
           echo "APP=$APP" >> "$GITHUB_ENV"
 
       - name: Instalar Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Instalar Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Instalar Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Preparar Android SDK (ja vem instalado na maquina do GitHub)
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then SDK=/usr/local/lib/android/sdk; fi
+          echo "Android SDK: $SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKM="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)"
+          if [ -n "$SDKM" ]; then yes | "$SDKM" --licenses > /dev/null || true; fi
 
       - name: Montar o projeto Android (Capacitor)
         run: |
