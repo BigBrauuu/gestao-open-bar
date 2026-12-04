@@ -243,11 +243,11 @@ const SupaStore = {
   },
   async entrar(email, senha) {
     let r; try { r = await this.sb.auth.signInWithPassword({ email, password: senha }); } catch (e) { r = { error: e }; }
-    if (r.error) throw new Error(traduz(r.error));
+    if (r.error) { const x = new Error(traduz(r.error)); x.tecnico = tecnico(r.error); throw x; }
   },
   async criarConta(nome, email, senha, codigo) {
     let r; try { r = await this.sb.auth.signUp({ email, password: senha, options: { data: { nome: nome.trim(), codigo: codigo.trim().toUpperCase() } } }); } catch (e) { r = { error: e }; }
-    if (r.error) throw new Error(traduz(r.error));
+    if (r.error) { const x = new Error(traduz(r.error)); x.tecnico = tecnico(r.error); throw x; }
     return !!r.data?.session; // false = precisa confirmar o e-mail
   },
   lerCache() { try { return JSON.parse(localStorage.getItem(this.K_CACHE) || 'null'); } catch (e) { return null; } },
@@ -607,7 +607,7 @@ function campoSenha(name, ac) {
 function renderLogin() {
   const cr = authModo === 'criar';
   app.innerHTML = `<div class="auth">
-    <div class="brand"><img src="icons/icon-192.png" alt=""><h1>${esc(window.APP_NOME || 'Gestão WMix')}</h1><p>Estoque, compras e eventos do open bar</p></div>
+    <div class="brand"><img src="${window.WMIX_LOGO || 'icons/icon-192.png'}" alt=""><h1>${esc(window.APP_NOME || 'Gestão WMix')}</h1><p>Estoque, compras e eventos do open bar</p></div>
     <div class="seg"><button type="button" class="${cr ? '' : 'on'}" data-m="entrar">Entrar</button><button type="button" class="${cr ? 'on' : ''}" data-m="criar">Criar conta</button></div>
     <form id="fAuth" class="card">
       ${cr ? `<label class="f">Seu nome<input name="nome" required autocomplete="given-name" placeholder="Ex.: Bryan"><span class="hint">É assim que você vai aparecer no app.</span></label>` : ''}
@@ -628,7 +628,12 @@ function renderLogin() {
         const logou = await SupaStore.criarConta(f.nome.value, f.email.value.trim(), f.senha.value, f.codigo.value);
         if (!logou) { app.innerHTML = `<div class="auth"><div class="card"><h2>📧 Confirme seu e-mail</h2><p>Enviamos um link para <b>${esc(f.email.value)}</b>. Abra o link e depois volte aqui para entrar.</p><button class="btn" id="vEntrar">Ir para Entrar</button></div></div>`; $('#vEntrar').onclick = () => { authModo = 'entrar'; renderLogin(); }; return; }
       } else await SupaStore.entrar(f.email.value.trim(), f.senha.value);
-    } catch (err) { toast(err.message); bt.disabled = false; bt.textContent = txt; }
+    } catch (err) {
+      toast(err.message); bt.disabled = false; bt.textContent = txt;
+      // mostra o motivo técnico para o suporte (fica escondido em "Contate o Bryan")
+      let d = $('#authTec'); if (!d) { d = document.createElement('details'); d.id = 'authTec'; d.className = 'tec'; f.appendChild(d); }
+      d.innerHTML = `<summary>Não conseguiu entrar? Contate o Bryan</summary><p class="small" style="margin:6px 0 0">${esc(err.message)}</p><code>${esc(err.tecnico || tecnico(err))}</code>`;
+    }
   };
 }
 function bindOlhos(el) { $$('.eye', el).forEach(b => b.onclick = () => { const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; }); }
@@ -2056,7 +2061,7 @@ function exportarExcel(qual) {
 
 // ---------------------------------------------------------------- imprimir / salvar PDF
 let logoDataURL = '';
-fetch('icons/icon-192.png').then(r => r.blob()).then(b => new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result); f.readAsDataURL(b); })).then(u => logoDataURL = u).catch(() => { });
+if (window.WMIX_LOGO) logoDataURL = window.WMIX_LOGO; else fetch('icons/icon-192.png').then(r => r.blob()).then(b => new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result); f.readAsDataURL(b); })).then(u => logoDataURL = u).catch(() => { });
 function documentoHTML(titulo, corpo) {
   return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(titulo)}</title><style>
     @page{size:A4;margin:16mm 14mm}*{box-sizing:border-box}body{font:12.5px/1.45 "Segoe UI",Arial,sans-serif;color:#1b1f2a;margin:0}

@@ -6,3 +6,4 @@
 • No computador: clique no título de uma coluna para ordenar a tabela
 • Programa do Windows: backup automático uma vez por semana (ficam só os 2 mais recentes), tela cheia (F11) e zoom (Ctrl + e Ctrl −)
 • Corrigido: o programa do Windows abria com a tela vazia
+• Corrigido: logo e login no programa do Windows
