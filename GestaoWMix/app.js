@@ -82,6 +82,7 @@ function loadScript(src) {
   return new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { s.remove(); fail(new Error('Falha ao carregar a biblioteca do Supabase (verifique a internet)')); }; document.head.appendChild(s); });
 }
 async function loadSupabase() {
+  if (window.supabase && window.supabase.createClient) return;   // já vem embutido no programa do Windows
   let err;
   for (const src of SB_LIBS) { try { await loadScript(src); if (window.supabase) return; } catch (e) { err = e; } }
   throw err || new Error('Biblioteca do Supabase indisponível');

@@ -92,6 +92,7 @@ app.whenReady().then(() => {
       const dados = fs.readFileSync(arquivo);
       return new Response(dados, { status: 200, headers: { 'content-type': TIPOS[path.extname(arquivo).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-cache' } });
     } catch (e) {
+      try { fs.appendFileSync(path.join(app.getPath('userData'), 'erros.txt'), new Date().toISOString() + ' ' + req.url + ' ' + e.message + '\n'); } catch (x) { }
       return new Response('Arquivo não encontrado', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
     }
   });
