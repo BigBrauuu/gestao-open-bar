@@ -1,6 +1,6 @@
 {
-  "name": "Gestão Open Bar",
-  "short_name": "Open Bar",
+  "name": "Gestão WMix",
+  "short_name": "WMix",
   "description": "Estoque, compras, eventos e orçamento de open bar",
   "lang": "pt-BR",
   "start_url": "./index.html",

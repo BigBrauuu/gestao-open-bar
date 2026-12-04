@@ -1,4 +1,4 @@
-/* Gestão Open Bar — app de estoque, compras, eventos e orçamento
+/* Gestão WMix — app de estoque, compras, eventos e orçamento
    Funciona em modo local (dados no aparelho) ou sincronizado via Supabase. */
 (function () {
 'use strict';
@@ -35,10 +35,16 @@ function toast(msg) {
 }
 
 // ---------------------------------------------------------------- estado
-const COLS = ['produtos', 'compras', 'eventos'];
+const COLS = ['produtos', 'compras', 'eventos', 'gastos'];
 const DEFAULT_CONFIG = { dosesPrimeiraHora: 2, dosesHoraSeguinte: 1, percBebem: 80, mlDose: 50, margem: 100, mix: [], componentes: [] };
-const state = { produtos: [], compras: [], eventos: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine };
+const state = { produtos: [], compras: [], eventos: [], gastos: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine, syncErro: '', acesso: null };
 const prod = id => state.produtos.find(p => p.id === id);
+const byNome = (a, b) => (a.nome || '').localeCompare(b.nome || '');
+function nomeUsuario(u) {
+  u = u || state.user; if (!u) return '';
+  const n = (u.user_metadata && u.user_metadata.nome) || (u.email || '').split('@')[0];
+  return String(n).trim().split(/\s+/)[0];
+}
 
 // ---------------------------------------------------------------- armazenamento local
 const LocalStore = {
@@ -51,7 +57,7 @@ const LocalStore = {
     state.ready = true; emit();
   },
   save() {
-    try { localStorage.setItem(this.key, JSON.stringify({ produtos: state.produtos, compras: state.compras, eventos: state.eventos, config: state.config })); }
+    try { const d = { config: state.config }; COLS.forEach(c => d[c] = state[c]); localStorage.setItem(this.key, JSON.stringify(d)); }
     catch (e) { toast('Atenção: este navegador não está guardando os dados'); }
   },
   done() { if (!this.muted) { this.save(); emit(); } },
@@ -78,7 +84,19 @@ async function loadSupabase() {
   for (const src of SB_LIBS) { try { await loadScript(src); if (window.supabase) return; } catch (e) { err = e; } }
   throw err || new Error('Biblioteca do Supabase indisponível');
 }
-const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, config: {} });
+const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, config: {} });
+const ERROS_PT = [
+  [/invalid login credentials/i, 'E-mail ou senha incorretos.'],
+  [/already registered|already exists/i, 'Já existe uma conta com esse e-mail. Use a aba Entrar.'],
+  [/password should be at least|weak password/i, 'A senha precisa ter pelo menos 6 caracteres.'],
+  [/unable to validate email|invalid email|email address .* is invalid/i, 'Esse e-mail não parece válido.'],
+  [/email not confirmed/i, 'Seu e-mail ainda não foi confirmado. Abra o link que chegou no seu e-mail.'],
+  [/signups not allowed|signup.*disabled/i, 'A criação de contas está desativada no servidor. Fale com a equipe que fez o programa.'],
+  [/rate limit|too many/i, 'Muitas tentativas seguidas. Espere um minuto e tente de novo.'],
+  [/failed to fetch|network/i, 'Sem conexão com a internet.']
+];
+const traduz = m => { m = String(m || ''); for (const [r, t] of ERROS_PT) if (r.test(m)) return t; return m; };
+
 const SupaStore = {
   sb: null, server: vazioSrv(), outbox: [], muted: false, flushing: false, started: false, chan: null, retryT: null,
   K_OUT: 'gestao_open_bar_fila', K_CACHE: 'gestao_open_bar_cache',
@@ -88,28 +106,77 @@ const SupaStore = {
     this.sb = window.supabase.createClient(c.url, c.anonKey, { auth: { persistSession: true, autoRefreshToken: true } });
     try { this.outbox = JSON.parse(localStorage.getItem(this.K_OUT) || '[]'); } catch (e) { this.outbox = []; }
     this.sb.auth.onAuthStateChange((ev, session) => {
-      if (ev === 'SIGNED_OUT') { this.stop(); state.user = null; state.ready = true; emit(); }
-      else if (session && !this.started) { state.user = session.user; setTimeout(() => this.start(), 0); }
+      if (ev === 'SIGNED_OUT') { this.stop(); state.user = null; state.acesso = null; state.ready = true; emit(); return; }
+      if (session && (ev === 'USER_UPDATED' || ev === 'TOKEN_REFRESHED')) { state.user = session.user; updSync(); }
+      if (session && ev === 'SIGNED_IN' && !this.started && !this.entrando) setTimeout(() => this.entrarSessao(session.user), 0);
     });
     let sess = null;
     try { sess = (await this.sb.auth.getSession()).data?.session; } catch (e) { }
     const cache = this.lerCache();
-    if (sess) { if (!this.started) { state.user = sess.user; this.start(); } }
-    else if (!navigator.onLine && cache?.email) { state.user = { email: cache.email }; this.start(); }
-    else if (!this.started) { state.ready = true; emit(); }
+    if (sess) this.entrarSessao(sess.user);
+    else if (!navigator.onLine && cache?.email) { state.user = { email: cache.email, user_metadata: { nome: cache.nome } }; state.acesso = 'ok'; this.start(); }
+    else { state.ready = true; emit(); }
     window.addEventListener('online', () => { if (this.started) this.refetch().then(() => this.flush()); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && this.started && navigator.onLine) this.refetch().then(() => this.flush()); });
+  },
+  // confere se a pessoa tem nome e o código da equipe antes de abrir os dados
+  async entrarSessao(user) {
+    if (this.entrando) return; this.entrando = true;
+    try {
+      state.user = user;
+      const ok = await this.checarAcesso();
+      if (ok) this.start(); else { state.ready = true; emit(); }
+    } finally { this.entrando = false; }
+  },
+  async checarAcesso() {
+    const u = state.user; const cache = this.lerCache();
+    const temNome = !!(u?.user_metadata?.nome || '').trim();
+    if (!navigator.onLine) { if (cache?.email === u?.email) { state.acesso = 'ok'; return true; } }
+    const { data, error } = await this.sb.rpc('sou_membro');
+    if (error) {
+      if (/sou_membro|PGRST202|could not find the function/i.test(error.message + ' ' + error.code)) {
+        state.acesso = { erro: 'O banco de dados precisa ser atualizado (rode o arquivo supabase.sql novo no Supabase).' };
+        return false;
+      }
+      if (cache?.email === u?.email) { state.acesso = 'ok'; state.syncErro = traduz(error.message); return true; }
+      state.acesso = { erro: traduz(error.message) }; return false;
+    }
+    if (data === true && temNome) { state.acesso = 'ok'; return true; }
+    state.acesso = { semNome: !temNome, semCodigo: data !== true }; return false;
+  },
+  async completarPerfil(nome, codigo) {
+    const meta = {};
+    if (nome) meta.nome = nome.trim();
+    if (codigo) meta.codigo = codigo.trim().toUpperCase();
+    const { error } = await this.sb.auth.updateUser({ data: meta });
+    if (error) throw error;
+    await this.sb.auth.refreshSession();
+    const { data } = await this.sb.auth.getUser();
+    if (data?.user) state.user = data.user;
+    const ok = await this.checarAcesso();
+    if (ok) this.start();
+    return ok;
+  },
+  async entrar(email, senha) {
+    const { error } = await this.sb.auth.signInWithPassword({ email, password: senha });
+    if (error) throw new Error(traduz(error.message));
+  },
+  async criarConta(nome, email, senha, codigo) {
+    const { data, error } = await this.sb.auth.signUp({ email, password: senha, options: { data: { nome: nome.trim(), codigo: codigo.trim().toUpperCase() } } });
+    if (error) throw new Error(traduz(error.message));
+    return !!data?.session; // false = precisa confirmar o e-mail
   },
   lerCache() { try { return JSON.parse(localStorage.getItem(this.K_CACHE) || 'null'); } catch (e) { return null; } },
-  salvarCache() { try { localStorage.setItem(this.K_CACHE, JSON.stringify({ email: state.user?.email, server: this.server })); } catch (e) { } },
+  salvarCache() { try { localStorage.setItem(this.K_CACHE, JSON.stringify({ email: state.user?.email, nome: state.user?.user_metadata?.nome || '', server: this.server })); } catch (e) { } },
   salvarFila() { try { localStorage.setItem(this.K_OUT, JSON.stringify(this.outbox)); } catch (e) { } },
   async start() {
     if (this.started) return; this.started = true;
     const cache = this.lerCache();
-    if (cache && cache.email === state.user?.email && cache.server) { this.server = cache.server; state.ready = true; this.recompute(); }
+    if (cache && cache.email === state.user?.email && cache.server) { this.server = { ...vazioSrv(), ...cache.server }; state.ready = true; this.recompute(); }
     else { this.server = vazioSrv(); state.ready = false; emit(); }
     this.chan = this.sb.channel('gestao-open-bar')
       .on('postgres_changes', { event: '*', schema: 'public' }, p => this.onChange(p))
-      .subscribe();
+      .subscribe(st => { state.rtErro = /ERROR|TIMED_OUT/.test(st || ''); });
     await this.refetch();
     this.flush();
   },
@@ -141,20 +208,22 @@ const SupaStore = {
         if (error) throw error;
         srv.config = cfg?.data || {};
         this.server = srv; this.salvarCache();
-      } catch (e) { toast('Não foi possível buscar os dados: ' + (e.message || e)); }
+        state.syncErro = '';
+      } catch (e) { state.syncErro = traduz(e.message || e); }
     }
     state.ready = true; this.recompute();
   },
   // aplica uma alteração num conjunto de dados (sem modificar objetos compartilhados)
   aplicar(m, op) {
     if (op.t === 'config') { if (op.k === 'merge') m.config = { ...m.config, ...op.patch }; return; }
-    const tab = m[op.t];
+    const tab = m[op.t]; if (!tab) return;
     if (op.k === 'merge') tab[op.id] = { ...(tab[op.id] || {}), ...op.patch, id: op.id };
     else if (op.k === 'inc') { const o = tab[op.id]; if (o) tab[op.id] = { ...o, [op.campo]: r3((Number(o[op.campo]) || 0) + op.delta) }; }
     else if (op.k === 'del') delete tab[op.id];
   },
   recompute() {
-    const m = { produtos: { ...this.server.produtos }, compras: { ...this.server.compras }, eventos: { ...this.server.eventos }, config: { ...this.server.config } };
+    const m = { config: { ...this.server.config } };
+    COLS.forEach(c => m[c] = { ...(this.server[c] || {}) });
     this.outbox.forEach(op => this.aplicar(m, op));
     COLS.forEach(c => state[c] = Object.values(m[c]));
     state.config = { ...DEFAULT_CONFIG, ...m.config };
@@ -176,20 +245,25 @@ const SupaStore = {
         try { res = await this.exec(op); } catch (e) { res = { error: { message: String(e.message || e) } }; }
         if (res.error) {
           const msg = res.error.message || '';
-          const temporario = !res.error.code || /fetch|network|JWT|timeout|PGRST301/i.test(msg + ' ' + res.error.code);
+          // só descarta erros de dado inválido; o resto fica na fila e tenta de novo
+          const code = String(res.error.code || '');
+          const temporario = !(/^2[23]/.test(code) || code === 'P0001');
+          state.syncErro = traduz(msg);
           if (temporario) { clearTimeout(this.retryT); this.retryT = setTimeout(() => this.flush(), 8000); break; }
-          toast('Erro ao salvar: ' + msg); this.outbox.shift();
+          toast('Erro ao salvar: ' + traduz(msg)); this.outbox.shift();
         } else {
           // o servidor devolve o registro atualizado: ele passa a ser a verdade
           if (op.k === 'del') delete this.server[op.t][op.id];
           else if (op.t === 'config') this.server.config = res.data || this.server.config;
           else if (res.data) this.server[op.t][op.id] = { ...res.data, id: op.id };
           this.outbox.shift();
+          state.syncErro = '';
         }
         this.salvarFila();
       }
     } finally { this.flushing = false; this.salvarCache(); this.recompute(); }
   },
+  async tentarDeNovo() { state.syncErro = ''; updSync(); await this.refetch(); await this.flush(); },
   newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); },
   add(col, obj) { const id = this.newId(); const d = { ...obj }; delete d.id; this.push({ k: 'merge', t: col, id, patch: d }); return id; },
   update(col, id, patch) { const d = { ...patch }; delete d.id; this.push({ k: 'merge', t: col, id, patch: d }); },
@@ -203,10 +277,6 @@ const SupaStore = {
       if (d.config) this.saveConfig(d.config);
     });
   },
-  async entrar(email, senha) {
-    const { error } = await this.sb.auth.signInWithPassword({ email, password: senha });
-    if (error) throw error;
-  },
   async sair() {
     if (this.outbox.length && !confirm('Ainda há ' + this.outbox.length + ' alteração(ões) não enviadas (sem internet). Se sair agora, elas serão perdidas. Sair mesmo assim?')) return;
     this.outbox = []; this.salvarFila();
@@ -215,41 +285,6 @@ const SupaStore = {
   }
 };
 let store = LocalStore;
-
-// ---------------------------------------------------------------- itens comuns (sugestão inicial)
-const SEED = [
-  ['Vodka', 'bebida', 'garrafa', 1000], ['Cachaça', 'bebida', 'garrafa', 1000], ['Gin', 'bebida', 'garrafa', 750],
-  ['Whisky', 'bebida', 'garrafa', 1000], ['Rum', 'bebida', 'garrafa', 1000],
-  ['Refrigerante 2L', 'bebida', 'garrafa', 2000], ['Água mineral 500ml', 'bebida', 'garrafa', 500],
-  ['Água tônica', 'bebida', 'lata', 350], ['Energético', 'bebida', 'lata', 250],
-  ['Gelo', 'componente', 'kg'], ['Limão', 'componente', 'kg'], ['Açúcar', 'componente', 'kg'],
-  ['Frutas variadas', 'componente', 'kg'], ['Leite condensado', 'componente', 'lata'],
-  ['Copos descartáveis', 'componente', 'un'], ['Guardanapos', 'componente', 'pacote'], ['Canudos', 'componente', 'pacote']
-];
-const SEED_MIX = [['Vodka', 40], ['Cachaça', 30], ['Gin', 20], ['Whisky', 10]];
-const SEED_COMP = [
-  ['Gelo', 'convidado', 1], ['Copos descartáveis', 'convidado', 3], ['Guardanapos', 'convidado', 0.05],
-  ['Canudos', 'convidado', 0.05], ['Água mineral 500ml', 'convidado', 1], ['Refrigerante 2L', 'convidado', 0.25],
-  ['Água tônica', 'convidado', 0.1], ['Limão', 'dose', 0.03], ['Açúcar', 'dose', 0.01]
-];
-function carregarComuns() {
-  const byName = {};
-  state.produtos.forEach(p => byName[p.nome.toLowerCase()] = p.id);
-  let n = 0;
-  store.batch(() => {
-    SEED.forEach(([nome, categoria, unidade, volumeMl]) => {
-      if (byName[nome.toLowerCase()]) return;
-      byName[nome.toLowerCase()] = store.add('produtos', { nome, categoria, unidade, volumeMl: volumeMl || 0, estoque: 0, minimo: 0, custoMedio: 0, criadoEm: Date.now() });
-      n++;
-    });
-    const cfg = { ...state.config };
-    if (!cfg.mix || !cfg.mix.length) cfg.mix = SEED_MIX.map(([nm, perc]) => ({ produtoId: byName[nm.toLowerCase()], perc })).filter(x => x.produtoId);
-    if (!cfg.componentes || !cfg.componentes.length) cfg.componentes = SEED_COMP.map(([nm, base, qtd]) => ({ produtoId: byName[nm.toLowerCase()], base, qtd })).filter(x => x.produtoId);
-    store.saveConfig(cfg);
-  });
-  toast(n ? n + ' itens adicionados' : 'Os itens comuns já estavam cadastrados');
-}
-
 // ---------------------------------------------------------------- regras de negócio
 function salvarCompra(old, nova) {
   // calcula tudo antes de gravar (estoque e custo médio)
@@ -286,11 +321,15 @@ function salvarEvento(old, ev) {
 function excluirEvento(ev) {
   store.batch(() => {
     if (ev.baixado) ev.itens.forEach(it => { if (prod(it.produtoId)) store.inc('produtos', it.produtoId, 'estoque', it.qtd); });
+    state.gastos.filter(g => g.eventoId === ev.id).forEach(g => store.remove('gastos', g.id));
     store.remove('eventos', ev.id);
   });
 }
+const gastosDe = id => state.gastos.filter(g => g.eventoId === id).sort((a, b) => (a.criadoEm || 0) - (b.criadoEm || 0));
+const somaGastos = id => gastosDe(id).reduce((s, g) => s + (Number(g.valor) || 0), 0);
 const custoItens = ev => (ev.itens || []).reduce((s, it) => s + it.qtd * (it.custoUnit || 0), 0);
-const lucroEvento = ev => (Number(ev.preco) || 0) - custoItens(ev) - (Number(ev.outrosCustos) || 0);
+const lucroEvento = (ev, gastosExtra) => (Number(ev.preco) || 0) - custoItens(ev) - (Number(ev.outrosCustos) || 0) - (gastosExtra ?? (ev.id ? somaGastos(ev.id) : 0));
+const eventoPendente = ev => !!ev.pendente;
 
 function calcOrcamento(o, cfg) {
   const bebedores = o.convidados * (o.perc / 100);
@@ -319,27 +358,47 @@ function calcOrcamento(o, cfg) {
   return { doses, dosesPP, bebedores, lista, custo, custoFalta, total, preco, porPessoa: o.convidados ? preco / o.convidados : 0, avisos: [...new Set(avisos)] };
 }
 
-// ---------------------------------------------------------------- janelas (sheets)
+
+// ---------------------------------------------------------------- janelas (sheets) e navegação
+// Histórico: Início (nível 0) → aba (nível 1) → janelas abertas por cima.
+// O botão voltar do celular fecha a janela; depois volta para o Início; no Início, sai do app.
 const stack = [];
 function openSheet(title, html, mount) {
   const ov = document.createElement('div'); ov.className = 'ov';
-  ov.innerHTML = `<div class="sheet" role="dialog"><div class="hd"><h2>${esc(title)}</h2><button class="x" aria-label="Fechar">✕</button></div>${html}</div>`;
+  ov.innerHTML = `<div class="sheet" role="dialog"><div class="hd"><button class="bk" aria-label="Voltar">←</button><h2>${esc(title)}</h2></div>${html}</div>`;
   document.body.appendChild(ov);
-  const sh = { el: ov, close: () => history.back() };
+  const sh = { el: ov, close: () => { if (stack.includes(sh)) history.back(); } };
   stack.push(sh);
-  history.pushState({ sheet: stack.length }, '');
-  $('.x', ov).onclick = sh.close;
+  history.pushState({ sheet: stack.length, nivel: tab === 'inicio' ? 0 : 1 }, '');
+  $('.bk', ov).onclick = sh.close;
   ov.addEventListener('click', e => { if (e.target === ov) sh.close(); });
   if (mount) mount(ov, sh);
   return sh;
 }
+let tab = 'inicio', pendingRender = false;
+const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config'];
+function navTo(t) {
+  if (!TABS.includes(t)) t = 'inicio';
+  if (t === tab) { window.scrollTo(0, 0); return; }
+  if (t === 'inicio') {
+    if (history.state && history.state.nivel === 1 && !history.state.sheet) { history.back(); return; }
+    history.replaceState({ nivel: 0 }, '', '#inicio');
+  } else if (tab === 'inicio') history.pushState({ nivel: 1 }, '', '#' + t);
+  else history.replaceState({ nivel: 1 }, '', '#' + t);
+  tab = t; render(); window.scrollTo(0, 0);
+}
 window.addEventListener('popstate', () => {
-  if (stack.length) { const s = stack.pop(); s.el.remove(); if (!stack.length && pendingRender) render(); }
-  else route();
+  if (stack.length) { const s = stack.pop(); s.el.remove(); if (!stack.length && pendingRender) render(); return; }
+  const h = (location.hash || '#inicio').slice(1);
+  tab = TABS.includes(h) ? h : 'inicio'; render(); window.scrollTo(0, 0);
+});
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[href^="#"]'); if (!a) return;
+  const h = a.getAttribute('href').slice(1); if (!TABS.includes(h)) return;
+  e.preventDefault(); navTo(h);
 });
 
 // ---------------------------------------------------------------- render principal
-let tab = 'inicio', pendingRender = false;
 const app = $('#app');
 function emit() {
   updSync();
@@ -349,43 +408,113 @@ function emit() {
 }
 app.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !stack.length) { const a = document.activeElement; if (!(a && app.contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName))) render(); } }, 50));
 
+// situação da sincronização: 'ok' | 'erro' | 'offline' | 'local'
+function situacao() {
+  if (state.mode === 'local') return 'local';
+  if (state.offline) return 'offline';
+  if (state.syncErro) return 'erro';
+  return 'ok';
+}
 function updSync() {
-  const el = $('#sync'); if (!el) return;
-  if (state.mode === 'local') el.textContent = '📱 local';
-  else if (!state.user) el.textContent = '🔒 entrar';
-  else if (state.offline) el.textContent = '📴 offline';
-  else el.textContent = state.pending ? '⏳ enviando' : '☁️ sincronizado';
+  const chip = $('#chipUser'); if (!chip) return;
+  const s = situacao();
+  chip.hidden = state.mode === 'cloud' && (!state.user || state.acesso !== 'ok');
+  const dot = $('.dot', chip);
+  dot.className = 'dot ' + ({ ok: state.pending ? 'busy' : '', erro: 'bad', offline: 'bad', local: 'local' }[s]);
+  dot.textContent = (s === 'erro' || s === 'offline') ? '!' : '';
+  $('.n', chip).textContent = state.mode === 'local' ? 'Neste aparelho' : (nomeUsuario() || '…');
+  chip.title = { ok: 'Sincronizado', erro: 'Problema na sincronização', offline: 'Sem internet', local: 'Modo local' }[s];
 }
 window.addEventListener('online', () => { state.offline = false; updSync(); });
 window.addEventListener('offline', () => { state.offline = true; updSync(); });
 
-function route() {
-  const h = (location.hash || '#inicio').slice(1);
-  tab = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config'].includes(h) ? h : 'inicio';
-  render(); window.scrollTo(0, 0);
-}
-window.addEventListener('hashchange', () => { while (stack.length) stack.pop().el.remove(); route(); });
-
 function render() {
   pendingRender = false;
   $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
-  if (state.mode === 'cloud' && !state.user) { $('#tabs').style.display = 'none'; return renderLogin(); }
-  $('#tabs').style.display = '';
+  const telaConta = state.mode === 'cloud' && (!state.user || state.acesso !== 'ok');
+  document.body.classList.toggle('auth-mode', telaConta && state.ready);
+  if (state.mode === 'cloud' && state.ready && !state.user) return renderLogin();
+  if (state.mode === 'cloud' && state.user && state.acesso && state.acesso !== 'ok') return renderAcesso();
   if (!state.ready) { app.innerHTML = '<div class="empty">Carregando…</div>'; return; }
   ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig })[tab]();
 }
 
-// ---------------------------------------------------------------- login
+// ---------------------------------------------------------------- status da sincronização (toque no nome)
+function abrirStatus() {
+  const s = situacao(); const contato = (window.SUPORTE_CONTATO || '').trim();
+  const pend = SupaStore.outbox.length;
+  const msgs = {
+    ok: `<div class="stbox ok"><b>✅ Tudo sincronizado</b><p>O que você lança aparece na hora para toda a equipe.${pend ? ` (${pend} alteração(ões) sendo enviadas agora.)` : ''}</p></div>`,
+    offline: `<div class="stbox bad"><b>❗ Sem internet</b><p>Pode continuar usando normalmente. ${pend ? `<b>${pend} alteração(ões)</b> estão guardadas neste celular e` : 'O que você lançar fica guardado neste celular e'} será enviado sozinho quando a internet voltar.</p></div>`,
+    erro: `<div class="stbox bad"><b>❗ Não foi possível sincronizar</b><p>O app não conseguiu falar com o servidor. O que você lançar fica guardado neste celular.</p>
+      <p><b>Entre em contato com a equipe que fez o programa</b>${contato ? `: ${esc(contato)}` : ''} e mostre esta tela.</p><p class="small muted">Detalhe técnico: ${esc(state.syncErro)}${pend ? ` · ${pend} na fila` : ''}</p></div>`,
+    local: `<div class="stbox"><b>📱 Modo local</b><p>Os dados ficam só neste aparelho. Para sincronizar com a equipe, o app precisa ser configurado com o banco de dados.</p></div>`
+  };
+  openSheet(state.mode === 'local' ? 'Sincronização' : 'Olá, ' + nomeUsuario() + '!', `
+    ${state.mode === 'cloud' ? `<p class="muted small" style="margin-top:-6px">Conectado como ${esc(state.user?.email || '')}</p>` : ''}
+    ${msgs[s]}
+    <div class="btns">${s === 'erro' || s === 'offline' ? '<button class="btn" id="stRetry">Tentar de novo</button>' : ''}
+    ${state.mode === 'cloud' ? '<button class="btn sec" id="stSair">Sair da conta</button>' : ''}</div>`, (el, sh) => {
+    const r = $('#stRetry', el); if (r) r.onclick = async () => { r.disabled = true; r.textContent = 'Tentando…'; state.offline = !navigator.onLine; await SupaStore.tentarDeNovo(); sh.close(); toast(situacao() === 'ok' ? 'Sincronizado ✔' : 'Ainda com problema'); };
+    const x = $('#stSair', el); if (x) x.onclick = async () => { sh.close(); await SupaStore.sair(); };
+  });
+}
+
+// ---------------------------------------------------------------- login e criação de conta
+let authModo = 'entrar';
+function campoSenha(name, ac) {
+  return `<div class="pw"><input type="password" name="${name}" autocomplete="${ac}" required minlength="6" placeholder="mínimo 6 caracteres"><button type="button" class="eye" aria-label="Mostrar senha">👁</button></div>`;
+}
 function renderLogin() {
-  app.innerHTML = `<div class="login card"><h2>Entrar</h2>
-    <p class="muted small">Use o e-mail e a senha cadastrados para a equipe.</p>
-    <form id="fLogin"><label class="f">E-mail<input type="email" name="email" autocomplete="username" required></label>
-    <label class="f">Senha<input type="password" name="senha" autocomplete="current-password" required></label>
-    <button class="btn" style="width:100%">Entrar</button></form></div>`;
-  $('#fLogin').onsubmit = e => {
-    e.preventDefault(); const f = e.target;
-    SupaStore.entrar(f.email.value.trim(), f.senha.value)
-      .catch(err => toast(/invalid login|credentials/i.test(err.message) ? 'E-mail ou senha incorretos' : /confirm/i.test(err.message) ? 'E-mail ainda não confirmado (veja o LEIAME)' : err.message));
+  const cr = authModo === 'criar';
+  app.innerHTML = `<div class="auth">
+    <div class="brand"><img src="icons/icon-192.png" alt=""><h1>${esc(window.APP_NOME || 'Gestão WMix')}</h1><p>Estoque, compras e eventos do open bar</p></div>
+    <div class="seg"><button type="button" class="${cr ? '' : 'on'}" data-m="entrar">Entrar</button><button type="button" class="${cr ? 'on' : ''}" data-m="criar">Criar conta</button></div>
+    <form id="fAuth" class="card">
+      ${cr ? `<label class="f">Seu nome<input name="nome" required autocomplete="given-name" placeholder="Ex.: Bryan"><span class="hint">É assim que você vai aparecer no app.</span></label>` : ''}
+      <label class="f">E-mail<input type="email" name="email" required autocomplete="username" placeholder="seuemail@exemplo.com"></label>
+      <label class="f">Senha${campoSenha('senha', cr ? 'new-password' : 'current-password')}</label>
+      ${cr ? `<label class="f">Código da equipe<input name="codigo" required autocomplete="off" autocapitalize="characters" placeholder="Peça para o responsável"><span class="hint">Só quem tem o código vê os dados. Ele é pedido uma vez só.</span></label>` : ''}
+      <button class="btn big" id="bAuth">${cr ? 'Criar minha conta' : 'Entrar'}</button>
+      <p class="small muted center">${cr ? 'Já tem conta? <a href="#" data-m="entrar">Entrar</a>' : 'Primeira vez? <a href="#" data-m="criar">Criar uma conta</a>'}</p>
+      ${cr ? '' : '<p class="small muted center">Esqueceu a senha? Fale com a equipe que fez o programa.</p>'}
+    </form></div>`;
+  $$('[data-m]', app).forEach(b => b.onclick = e => { e.preventDefault(); authModo = b.dataset.m; renderLogin(); });
+  bindOlhos(app);
+  const f = $('#fAuth');
+  f.onsubmit = async e => {
+    e.preventDefault(); const bt = $('#bAuth'); bt.disabled = true; const txt = bt.textContent; bt.textContent = 'Aguarde…';
+    try {
+      if (cr) {
+        const logou = await SupaStore.criarConta(f.nome.value, f.email.value.trim(), f.senha.value, f.codigo.value);
+        if (!logou) { app.innerHTML = `<div class="auth"><div class="card"><h2>📧 Confirme seu e-mail</h2><p>Enviamos um link para <b>${esc(f.email.value)}</b>. Abra o link e depois volte aqui para entrar.</p><button class="btn" id="vEntrar">Ir para Entrar</button></div></div>`; $('#vEntrar').onclick = () => { authModo = 'entrar'; renderLogin(); }; return; }
+      } else await SupaStore.entrar(f.email.value.trim(), f.senha.value);
+    } catch (err) { toast(err.message); bt.disabled = false; bt.textContent = txt; }
+  };
+}
+function bindOlhos(el) { $$('.eye', el).forEach(b => b.onclick = () => { const i = b.previousElementSibling; i.type = i.type === 'password' ? 'text' : 'password'; }); }
+function renderAcesso() {
+  const a = state.acesso || {};
+  if (a.erro) {
+    app.innerHTML = `<div class="auth"><div class="card"><h2>❗ Não foi possível abrir</h2><p>${esc(a.erro)}</p><p>Se continuar, entre em contato com a equipe que fez o programa${window.SUPORTE_CONTATO ? ': ' + esc(window.SUPORTE_CONTATO) : ''}.</p>
+      <div class="btns"><button class="btn" id="aRetry">Tentar de novo</button><button class="btn sec" id="aSair">Sair</button></div></div></div>`;
+    $('#aRetry').onclick = () => SupaStore.entrarSessao(state.user);
+    $('#aSair').onclick = () => SupaStore.sair();
+    return;
+  }
+  app.innerHTML = `<div class="auth"><form id="fAc" class="card"><h2>Falta pouco 👋</h2>
+    <p class="muted">${esc(state.user?.email || '')}</p>
+    ${a.semNome ? `<label class="f">Seu nome<input name="nome" required placeholder="Ex.: Bryan"><span class="hint">É assim que você vai aparecer no app.</span></label>` : ''}
+    ${a.semCodigo ? `<label class="f">Código da equipe<input name="codigo" required autocomplete="off" autocapitalize="characters" placeholder="Peça para o responsável"><span class="hint">${a.tentou ? '<b class="neg">Código incorreto.</b> Confira com o responsável.' : 'Só quem tem o código vê os dados da equipe.'}</span></label>` : ''}
+    <button class="btn big" id="bAc">Continuar</button>
+    <p class="small center"><a href="#" id="aSair">Sair desta conta</a></p></form></div>`;
+  $('#aSair').onclick = e => { e.preventDefault(); SupaStore.sair(); };
+  $('#fAc').onsubmit = async e => {
+    e.preventDefault(); const f = e.target; const bt = $('#bAc'); bt.disabled = true; bt.textContent = 'Verificando…';
+    try {
+      const ok = await SupaStore.completarPerfil(f.nome?.value || '', f.codigo?.value || '');
+      if (!ok) { if (state.acesso && typeof state.acesso === 'object') state.acesso.tentou = true; render(); }
+    } catch (err) { toast(traduz(err.message)); bt.disabled = false; bt.textContent = 'Continuar'; }
   };
 }
 
@@ -414,19 +543,30 @@ function vInicio() {
     gLocal[c.local || 'Sem local'] = (gLocal[c.local || 'Sem local'] || 0) + (c.total || 0);
     c.itens.forEach(it => { const cat = prod(it.produtoId)?.categoria || 'componente'; gCat[cat] += it.qtd * it.valorUnit; });
   });
+  const gRap = state.gastos.filter(g => noPeriodo(g.data)).reduce((s, g) => s + (Number(g.valor) || 0), 0);
   const evs = state.eventos.filter(e => noPeriodo(e.data));
   const fat = evs.reduce((s, e) => s + (Number(e.preco) || 0), 0);
   const realizados = evs.filter(e => e.status === 'realizado');
   const lucro = realizados.reduce((s, e) => s + lucroEvento(e), 0);
   const baixos = P.filter(p => (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo);
+  const pend = state.eventos.filter(eventoPendente);
   const prox = state.eventos.filter(e => e.data >= hoje() && e.status !== 'realizado').sort((a, b) => a.data.localeCompare(b.data)).slice(0, 5);
   const meses = {}; for (let i = 5; i >= 0; i--) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); meses[d.toISOString().slice(0, 7)] = 0; }
   state.compras.forEach(c => { const k = (c.data || '').slice(0, 7); if (k in meses) meses[k] += c.total || 0; });
   const nomeP = { mes: 'este mês', '3m': 'últimos 3 meses', ano: 'este ano', tudo: 'todo o período' }[periodo];
+  const nome = nomeUsuario();
 
   app.innerHTML = `
+  ${bannerAtualizacao()}
   ${installBanner()}
-  ${!P.length ? `<div class="card"><b>Bem-vindo!</b><p class="small muted">Comece cadastrando os itens do estoque. Para agilizar, carregue uma lista de itens comuns de open bar e ajuste depois.</p><button class="btn acc" data-act="seed">Carregar itens comuns</button></div>` : ''}
+  ${nome ? `<h2 style="margin-bottom:10px">Olá, ${esc(nome)}!</h2>` : ''}
+  <div class="quick">
+    <button class="qa" data-act="gastoRapido"><span>⚡</span>Gasto rápido</button>
+    <button class="qa" data-act="novaCompra"><span>🛒</span>Registrar compra</button>
+    <button class="qa" data-act="novoEvento"><span>🎉</span>Novo evento</button>
+  </div>
+  ${pend.length ? `<a class="note link" href="#eventos" data-pend="1">⚠️ <b>${pend.length} evento(s)</b> com informações para completar. Toque para ver.</a>` : ''}
+  ${!P.length && !state.compras.length ? `<div class="card"><b>Bem-vindo!</b><p class="small muted">O estoque começa vazio. A forma mais fácil de começar é <b>registrar uma compra</b>: os itens comprados entram no estoque sozinhos. Também dá para cadastrar itens direto na aba Estoque.</p></div>` : ''}
   <div class="chips">${[['mes', 'Este mês'], ['3m', '3 meses'], ['ano', 'Ano'], ['tudo', 'Tudo']].map(([k, l]) => `<button class="chip ${periodo === k ? 'on' : ''}" data-per="${k}">${l}</button>`).join('')}</div>
   <div class="grid">
     <div class="kpi"><div class="l">Gasto em compras</div><div class="v">${brl(gasto)}</div><div class="s">${compras.length} compra(s) · ${nomeP}</div></div>
@@ -438,17 +578,18 @@ function vInicio() {
   <div class="card">
     <div style="display:flex;justify-content:space-between"><span><span class="tag beb">Bebidas</span> ${P.filter(p => p.categoria === 'bebida').length} itens</span><b class="num">${brl(valEst('bebida'))}</b></div>
     <div style="display:flex;justify-content:space-between;margin-top:8px"><span><span class="tag comp">Componentes</span> ${P.filter(p => p.categoria === 'componente').length} itens</span><b class="num">${brl(valEst('componente'))}</b></div>
-    ${baixos.length ? `<div class="note" style="margin:12px 0 0"><b>⚠️ Estoque baixo:</b> ${baixos.map(p => esc(p.nome) + ' (' + fmtN(p.estoque) + ' ' + esc(p.unidade) + ')').join(', ')}</div>` : ''}
+    ${baixos.length ? `<div class="note" style="margin:12px 0 0"><b>⚠️ Acabando:</b> ${baixos.map(p => esc(p.nome) + ' (' + fmtN(p.estoque) + ' ' + esc(p.unidade) + ')').join(', ')}</div>` : ''}
   </div>
   <h3>Próximos eventos</h3>
   <div class="list">${prox.length ? prox.map(rowEvento).join('') : '<div class="empty small">Nenhum evento agendado</div>'}</div>
-  <h3>Gasto: bebida x componentes · ${nomeP}</h3>
-  <div class="card">${barras([['Bebidas', gCat.bebida], ['Componentes', gCat.componente]].filter(x => x[1] > 0))}</div>
+  <h3>Para onde foi o dinheiro · ${nomeP}</h3>
+  <div class="card">${barras([['Bebidas (compras)', gCat.bebida], ['Componentes (compras)', gCat.componente], ['Gastos anotados em eventos', gRap]].filter(x => x[1] > 0))}</div>
   <h3>Gasto por local de compra · ${nomeP}</h3>
   <div class="card">${barras(Object.entries(gLocal).sort((a, b) => b[1] - a[1]))}</div>
   <h3>Compras nos últimos 6 meses</h3>
   <div class="card">${barras(Object.entries(meses).map(([k, v]) => [fmtMes(k), v]).filter((x, i, a) => a.slice(0, i + 1).some(y => y[1] > 0)))}</div>`;
   $$('[data-per]').forEach(b => b.onclick = () => { periodo = b.dataset.per; render(); });
+  const pl = $('[data-pend]'); if (pl) pl.addEventListener('click', () => { filtroEv = 'pend'; }, true);
   bindCommon();
 }
 
@@ -456,12 +597,12 @@ function vInicio() {
 let filtroEst = 'todos', buscaEst = '';
 function vEstoque() {
   app.innerHTML = `<h2>Estoque</h2>
-    <div class="chips">${[['todos', 'Todos'], ['bebida', 'Bebidas'], ['componente', 'Componentes'], ['baixo', 'Estoque baixo']].map(([k, l]) => `<button class="chip ${filtroEst === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
-    <input class="search" id="busca" placeholder="Buscar item…" value="${esc(buscaEst)}">
+    <div class="chips">${[['todos', 'Todos'], ['bebida', 'Bebidas'], ['componente', 'Componentes'], ['baixo', 'Acabando']].map(([k, l]) => `<button class="chip ${filtroEst === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+    ${state.produtos.length ? `<input class="search" id="busca" placeholder="Buscar item…" value="${esc(buscaEst)}">` : ''}
     <div id="lista"></div>
     <button class="fab" data-act="novoProd">＋ Item</button>`;
   const desenha = () => {
-    let P = [...state.produtos].sort((a, b) => a.nome.localeCompare(b.nome));
+    let P = [...state.produtos].sort(byNome);
     if (filtroEst === 'baixo') P = P.filter(p => (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo);
     else if (filtroEst !== 'todos') P = P.filter(p => p.categoria === filtroEst);
     if (buscaEst) P = P.filter(p => p.nome.toLowerCase().includes(buscaEst.toLowerCase()));
@@ -469,52 +610,58 @@ function vEstoque() {
     $('#lista').innerHTML = P.length ? `<div class="small muted" style="margin:0 2px 8px">${P.length} itens · valor estimado ${brl(tot)}</div><div class="list">${P.map(p => {
       const baixo = (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo;
       return `<div class="row" data-prod="${p.id}"><div class="main"><div class="t">${esc(p.nome)}</div><div class="d"><span class="tag ${p.categoria === 'bebida' ? 'beb' : 'comp'}">${p.categoria === 'bebida' ? 'Bebida' : 'Componente'}</span> ${p.custoMedio ? brl(p.custoMedio) + '/' + esc(p.unidade) : 'sem custo'}</div></div>
-      <div class="r"><div class="num"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}</div>${baixo ? '<span class="tag low">baixo</span>' : `<div class="d">${brl(Math.max(0, p.estoque || 0) * (p.custoMedio || 0))}</div>`}</div></div>`;
-    }).join('')}</div>` : (state.produtos.length ? '<div class="empty">Nenhum item encontrado</div>' :
-      `<div class="card empty">Nenhum item cadastrado.<div class="btns" style="justify-content:center"><button class="btn acc" data-act="seed">Carregar itens comuns</button></div></div>`);
+      <div class="r"><div class="num"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}</div>${baixo ? '<span class="tag low">acabando</span>' : `<div class="d">${brl(Math.max(0, p.estoque || 0) * (p.custoMedio || 0))}</div>`}</div></div>`;
+    }).join('')}</div>` : (state.produtos.length ? `<div class="empty">${filtroEst === 'baixo' ? 'Nenhum item acabando. 👍<br><span class="small">Para receber esse aviso, defina o "Avisar quando tiver" no cadastro do item.</span>' : 'Nenhum item encontrado'}</div>` :
+      `<div class="card empty"><div style="font-size:36px">📦</div><b>O estoque está vazio</b><p class="small">Toque em <b>＋ Item</b> para cadastrar (ex.: Vodka, Gelo, Copos).<br>Quando você <b>registra uma compra</b>, os itens entram aqui sozinhos.</p></div>`);
     $$('[data-prod]', app).forEach(r => r.onclick = () => formProduto(prod(r.dataset.prod)));
     bindCommon();
   };
   $$('[data-f]').forEach(b => b.onclick = () => { filtroEst = b.dataset.f; render(); });
-  $('#busca').oninput = e => { buscaEst = e.target.value; desenha(); };
+  const bu = $('#busca'); if (bu) bu.oninput = e => { buscaEst = e.target.value; desenha(); };
   desenha();
 }
 
-function formProduto(p, onSaved) {
-  const novo = !p; p = p || { categoria: 'bebida', unidade: 'garrafa' };
+function formProduto(p, onSaved, nomeInicial) {
+  const novo = !p; p = p || { categoria: 'bebida', unidade: 'garrafa', nome: nomeInicial || '' };
   const hist = novo ? [] : state.compras.flatMap(c => c.itens.filter(i => i.produtoId === p.id).map(i => ({ data: c.data, local: c.local, qtd: i.qtd, v: i.valorUnit }))).sort((a, b) => b.data.localeCompare(a.data));
   const menor = hist.filter(h => h.v > 0).sort((a, b) => a.v - b.v)[0];
   openSheet(novo ? 'Novo item' : 'Editar item', `
     <form id="fp">
-      <label class="f">Nome<input name="nome" required value="${esc(p.nome)}" placeholder="Ex.: Vodka Smirnoff 998ml"></label>
-      <div class="two"><label class="f">Categoria<select name="categoria"><option value="bebida" ${p.categoria === 'bebida' ? 'selected' : ''}>Bebida</option><option value="componente" ${p.categoria === 'componente' ? 'selected' : ''}>Componente</option></select></label>
-      <label class="f">Unidade<select name="unidade">${UNIDADES.map(u => `<option ${p.unidade === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label></div>
-      <label class="f" id="lvol">Volume de cada unidade (ml)<input name="volumeMl" inputmode="numeric" value="${inNum(p.volumeMl)}" placeholder="Ex.: 1000 — usado no cálculo de doses"></label>
-      <div class="three"><label class="f">Em estoque<input name="estoque" inputmode="decimal" value="${inNum(p.estoque)}" placeholder="0"></label>
-      <label class="f">Mínimo<input name="minimo" inputmode="decimal" value="${inNum(p.minimo)}" placeholder="0"></label>
-      <label class="f">Custo/unid. (R$)<input name="custoMedio" inputmode="decimal" value="${inNum(p.custoMedio)}" placeholder="0,00"></label></div>
-      <p class="small muted" style="margin-top:-4px">O estoque e o custo se atualizam sozinhos com as compras e eventos. Edite aqui só para corrigir após uma contagem.</p>
+      <label class="f">Nome do item<input name="nome" required value="${esc(p.nome)}" placeholder="Ex.: Vodka Smirnoff 998ml"></label>
+      <div class="f">Tipo<div class="seg sm" id="segCat"><button type="button" data-c="bebida" class="${p.categoria === 'bebida' ? 'on' : ''}">🍾 Bebida</button><button type="button" data-c="componente" class="${p.categoria === 'componente' ? 'on' : ''}">🧊 Componente</button></div><span class="hint">Componente = gelo, copos, frutas, guardanapos, canudos…</span></div>
+      <div class="two"><label class="f">Como é contado<select name="unidade">${UNIDADES.map(u => `<option ${p.unidade === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
+      <label class="f" id="lvol">Volume de cada (ml)<input name="volumeMl" inputmode="numeric" value="${inNum(p.volumeMl)}" placeholder="Ex.: 1000"></label></div>
+      <div class="two"><label class="f">Quantidade em estoque<input name="estoque" inputmode="decimal" value="${inNum(p.estoque)}" placeholder="0"></label>
+      <label class="f">Custo por unidade (R$)<input name="custoMedio" inputmode="decimal" value="${inNum(p.custoMedio)}" placeholder="0,00"></label></div>
+      <label class="f">Avisar quando tiver (estoque mínimo)<input name="minimo" inputmode="decimal" value="${inNum(p.minimo)}" placeholder="0 = não avisar">
+        <span class="hint">Quando a quantidade chegar nesse número ou menos, o app avisa na tela Início que o item está <b>acabando</b>. Ex.: com 3, você é avisado quando sobrarem 3 garrafas. Deixe vazio para não avisar.</span></label>
+      ${novo ? '' : '<p class="small muted">A quantidade e o custo mudam sozinhos com as compras e eventos. Edite aqui só para corrigir depois de contar o estoque.</p>'}
       ${hist.length ? `<h3>Histórico de compras</h3>${menor ? `<p class="small">Menor preço pago: <b>${brl(menor.v)}</b> em ${esc(menor.local || '—')} (${fmtD(menor.data)})</p>` : ''}
         <div class="list">${hist.slice(0, 8).map(h => `<div class="row" style="cursor:default"><div class="main"><div class="t">${esc(h.local || 'Sem local')}</div><div class="d">${fmtD(h.data)}</div></div><div class="r">${fmtN(h.qtd)} × ${brl(h.v)}</div></div>`).join('')}</div>` : ''}
       <div class="btns"><button class="btn" style="flex:1">Salvar</button>${novo ? '' : '<button type="button" class="btn danger" id="del">Excluir</button>'}</div>
     </form>`, (el, sh) => {
-    const f = $('#fp', el);
-    const tv = () => $('#lvol', el).style.display = f.categoria.value === 'bebida' ? '' : 'none'; f.categoria.onchange = tv; tv();
+    const f = $('#fp', el); let cat = p.categoria;
+    const tv = () => { $('#lvol', el).style.visibility = cat === 'bebida' ? '' : 'hidden'; };
+    $$('#segCat button', el).forEach(b => b.onclick = () => {
+      cat = b.dataset.c; $$('#segCat button', el).forEach(x => x.classList.toggle('on', x === b));
+      if (novo) f.unidade.value = cat === 'bebida' ? 'garrafa' : 'un';
+      tv();
+    }); tv();
+    if (novo && !p.nome) setTimeout(() => f.nome.focus(), 50);
     f.onsubmit = e => {
       e.preventDefault();
-      const d = { nome: f.nome.value.trim(), categoria: f.categoria.value, unidade: f.unidade.value, volumeMl: num(f.volumeMl.value), estoque: num(f.estoque.value), minimo: num(f.minimo.value), custoMedio: num(f.custoMedio.value) };
+      const d = { nome: f.nome.value.trim(), categoria: cat, unidade: f.unidade.value, volumeMl: cat === 'bebida' ? num(f.volumeMl.value) : 0, estoque: num(f.estoque.value), minimo: num(f.minimo.value), custoMedio: num(f.custoMedio.value) };
       if (!d.nome) return;
       let id;
       if (novo) id = store.add('produtos', { ...d, criadoEm: Date.now() }); else { id = p.id; store.update('produtos', p.id, d); }
       sh.close(); toast('Item salvo');
-      if (onSaved) onSaved(id, { ...d, id });
+      if (onSaved) onSaved(id);
     };
     if (!novo) $('#del', el).onclick = () => {
       if (!confirm('Excluir "' + p.nome + '"? As compras e eventos antigos continuam com o nome registrado.')) return;
       store.batch(() => {
         store.remove('produtos', p.id);
-        const cfg = { ...state.config, mix: (state.config.mix || []).filter(m => m.produtoId !== p.id), componentes: (state.config.componentes || []).filter(c => c.produtoId !== p.id) };
-        store.saveConfig(cfg);
+        store.saveConfig({ ...state.config, mix: (state.config.mix || []).filter(m => m.produtoId !== p.id), componentes: (state.config.componentes || []).filter(c => c.produtoId !== p.id) });
       });
       sh.close(); toast('Item excluído');
     };
@@ -522,66 +669,95 @@ function formProduto(p, onSaved) {
 }
 
 // ---------------------------------------------------------------- editor de itens (compra / evento)
+// Campo de busca: digite o nome, escolha da lista ou cadastre um item novo ali mesmo.
 function itemsEditor(box, itens, mode, onChange) {
-  const extra = {};
-  const lista = () => { const P = [...state.produtos]; Object.values(extra).forEach(x => { if (!prod(x.id)) P.push(x); }); return P.sort((a, b) => a.nome.localeCompare(b.nome)); };
-  const getP = id => prod(id) || extra[id];
-  const opts = sel => {
-    const P = lista();
-    const g = (cat, lbl) => `<optgroup label="${lbl}">${P.filter(p => p.categoria === cat).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.nome)} (${esc(p.unidade)})</option>`).join('')}</optgroup>`;
-    const orf = sel && !getP(sel) ? `<option value="${sel}" selected>${esc(itens.find(i => i.produtoId === sel)?.nome || 'Item excluído')}</option>` : '';
-    return `<option value="">Escolha o item…</option>${orf}${g('bebida', 'Bebidas')}${g('componente', 'Componentes')}<option value="__novo">➕ Cadastrar novo item…</option>`;
-  };
-  const rowHtml = it => mode === 'compra'
-    ? `<div class="it"><select data-k="p">${opts(it.produtoId)}</select><div class="g">
-        <div><small>Quantidade</small><input data-k="q" inputmode="decimal" value="${inNum(it.qtd)}"></div>
-        <div><small>Valor unit. (R$)</small><input data-k="u" inputmode="decimal" value="${inNum(it.valorUnit)}"></div>
-        <div><small>Total (R$)</small><input data-k="s" inputmode="decimal" value="${inNum(r2((it.qtd || 0) * (it.valorUnit || 0)))}"></div>
-        <button type="button" class="rm" aria-label="Remover">✕</button></div></div>`
-    : `<div class="it" data-cu="${it.custoUnit || ''}" data-pid="${it.produtoId || ''}"><select data-k="p">${opts(it.produtoId)}</select><div class="g ev">
-        <div><small>Quantidade</small><input data-k="q" inputmode="decimal" value="${inNum(it.qtd)}"></div>
-        <div><small>Custo</small><div class="small num" data-k="info" style="padding:9px 0"></div></div>
-        <button type="button" class="rm" aria-label="Remover">✕</button></div></div>`;
-  box.innerHTML = `<div class="items"></div><button type="button" class="btn sec sm" data-add>＋ Adicionar item</button>`;
+  box.innerHTML = `<div class="items"></div><button type="button" class="addrow" data-add>＋ Adicionar item</button>`;
   const wrap = $('.items', box);
-  const custoDe = row => { const pid = row.querySelector('[data-k=p]').value; return (row.dataset.pid === pid && row.dataset.cu) ? num(row.dataset.cu) : (getP(pid)?.custoMedio || 0); };
-  const atualizaInfo = row => {
-    if (mode !== 'evento') return;
-    const p = getP(row.querySelector('[data-k=p]').value); const q = num(row.querySelector('[data-k=q]').value);
-    row.querySelector('[data-k=info]').innerHTML = p ? `${brl(q * custoDe(row))}<br><span class="muted">estoque: ${fmtN(p.estoque)}</span>` : '—';
+  const nomeDe = it => prod(it.produtoId)?.nome || it.nome || '';
+  const rowHtml = it => `
+    <div class="it" data-pid="${esc(it.produtoId || '')}" data-cu="${it.custoUnit ?? ''}" data-orig="${esc(it.produtoId || '')}" data-nome="${esc(it.nome || '')}">
+      <div class="ac"><input class="acin" placeholder="Qual item? (ex.: Vodka, Gelo)" value="${esc(nomeDe(it))}" autocomplete="off" enterkeyhint="next"><div class="acl" hidden></div></div>
+      <div class="novo" hidden></div>
+      <div class="g ${mode === 'compra' ? 'cp' : 'ev'}">
+        <div><small>Quantidade <span class="un"></span></small><div class="step"><button type="button" data-st="-1" aria-label="Menos">−</button><input data-k="q" inputmode="decimal" value="${inNum(it.qtd)}" placeholder="0"><button type="button" data-st="1" aria-label="Mais">+</button></div></div>
+        ${mode === 'compra'
+          ? `<div><small>Preço de cada</small><input data-k="u" inputmode="decimal" value="${inNum(it.valorUnit)}" placeholder="R$ 0,00"></div><div><small>Total</small><input data-k="s" inputmode="decimal" value="${inNum(r2((it.qtd || 0) * (it.valorUnit || 0)))}" placeholder="R$ 0,00"></div>`
+          : `<div><small>Custo</small><div class="small num" data-k="info" style="padding:8px 0"></div></div>`}
+        <button type="button" class="rm" aria-label="Remover">✕</button>
+      </div>
+    </div>`;
+  const custoDe = row => (row.dataset.pid === row.dataset.orig && row.dataset.cu !== '') ? num(row.dataset.cu) : (prod(row.dataset.pid)?.custoMedio || 0);
+  const atualiza = (row, silencioso) => {
+    const p = prod(row.dataset.pid);
+    $('.un', row).textContent = p ? '(' + p.unidade + ')' : '';
+    if (mode === 'evento') {
+      const q = num($('[data-k=q]', row).value);
+      $('[data-k=info]', row).innerHTML = p ? `${brl(q * custoDe(row))}<br><span class="muted">tem ${fmtN(p.estoque)}</span>` : '—';
+    }
+    if (!silencioso && onChange) onChange();
+  };
+  const escolher = (row, id) => {
+    const p = prod(id); if (!p) return;
+    row.dataset.pid = id; $('.acin', row).value = p.nome; $('.novo', row).hidden = true; $('.acin', row).classList.remove('warn');
+    const u = $('[data-k=u]', row), s = $('[data-k=s]', row), q = $('[data-k=q]', row);
+    if (u && !num(u.value)) { const v = p.ultimoPreco || p.custoMedio || 0; if (v) { u.value = inNum(v); s.value = inNum(r2(num(q.value) * v)); } }
+    atualiza(row);
+    if (!num(q.value)) setTimeout(() => q.focus(), 30);
+  };
+  const novoInline = (row, nome) => {
+    const box2 = $('.novo', row); box2.hidden = false;
+    let cat = 'bebida';
+    box2.innerHTML = `<div class="small" style="margin-bottom:6px">Item novo: <b>${esc(nome)}</b></div>
+      <div class="seg sm"><button type="button" data-c="bebida" class="on">🍾 Bebida</button><button type="button" data-c="componente">🧊 Componente</button></div>
+      <div class="g2"><select data-n="un">${UNIDADES.map(u => `<option ${u === 'garrafa' ? 'selected' : ''}>${u}</option>`).join('')}</select>
+      <input data-n="ml" inputmode="numeric" placeholder="ml de cada (ex.: 1000)"><button type="button" class="btn sm" data-n="ok">Criar</button></div>`;
+    $$('[data-c]', box2).forEach(b => b.onclick = () => { cat = b.dataset.c; $$('[data-c]', box2).forEach(x => x.classList.toggle('on', x === b)); $('[data-n=un]', box2).value = cat === 'bebida' ? 'garrafa' : 'un'; $('[data-n=ml]', box2).style.visibility = cat === 'bebida' ? '' : 'hidden'; });
+    $('[data-n=ok]', box2).onclick = () => {
+      const id = store.add('produtos', { nome, categoria: cat, unidade: $('[data-n=un]', box2).value, volumeMl: cat === 'bebida' ? num($('[data-n=ml]', box2).value) : 0, estoque: 0, minimo: 0, custoMedio: 0, criadoEm: Date.now() });
+      toast('"' + nome + '" cadastrado no estoque');
+      escolher(row, id);
+    };
   };
   const bind = row => {
-    const sel = row.querySelector('[data-k=p]'), q = row.querySelector('[data-k=q]'), u = row.querySelector('[data-k=u]'), s = row.querySelector('[data-k=s]');
-    let prev = sel.value;
-    sel.onchange = () => {
-      if (sel.value === '__novo') {
-        sel.value = prev;
-        formProduto(null, (id, obj) => { extra[id] = obj; $$('[data-k=p]', wrap).forEach(x => { const v = x === sel ? id : x.value; x.innerHTML = opts(v); }); prev = id; sel.dispatchEvent(new Event('change')); });
-        return;
-      }
-      prev = sel.value; const p = getP(sel.value);
-      if (mode === 'compra' && p && !num(u.value)) { const v = p.ultimoPreco || p.custoMedio || 0; if (v) { u.value = inNum(v); s.value = inNum(r2(num(q.value) * v)); } }
-      if (q && !num(q.value)) q.focus();
-      atualizaInfo(row); onChange && onChange();
+    const inp = $('.acin', row), list = $('.acl', row);
+    const mostra = () => {
+      const q = inp.value.trim().toLowerCase();
+      const P = [...state.produtos].sort(byNome).filter(p => !q || p.nome.toLowerCase().includes(q)).slice(0, 7);
+      const exato = state.produtos.some(p => p.nome.toLowerCase() === q);
+      list.innerHTML = P.map(p => `<button type="button" data-p="${p.id}"><span>${esc(p.nome)}</span><small>${p.categoria === 'bebida' ? 'Bebida' : 'Componente'} · tem ${fmtN(p.estoque)} ${esc(p.unidade)}</small></button>`).join('')
+        + (q && !exato ? `<button type="button" data-new="1" class="new">➕ Cadastrar “${esc(inp.value.trim())}”</button>` : '')
+        + (!q && !P.length ? '<div class="small muted" style="padding:10px">Digite o nome do item para cadastrar.</div>' : '');
+      list.hidden = !list.innerHTML;
     };
+    inp.addEventListener('focus', mostra);
+    inp.addEventListener('input', () => { row.dataset.pid = ''; $('.novo', row).hidden = true; mostra(); atualiza(row); });
+    inp.addEventListener('blur', () => setTimeout(() => { list.hidden = true; }, 200));
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const b = $('button', list); if (b && !list.hidden) b.click(); } });
+    list.addEventListener('pointerdown', e => e.preventDefault());
+    list.addEventListener('mousedown', e => e.preventDefault());
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; list.hidden = true; if (b.dataset.p) escolher(row, b.dataset.p); else { inp.blur(); novoInline(row, inp.value.trim()); } });
+    const q = $('[data-k=q]', row), u = $('[data-k=u]', row), s = $('[data-k=s]', row);
+    $$('[data-st]', row).forEach(b => b.onclick = () => { q.value = inNum(Math.max(0, num(q.value) + Number(b.dataset.st))) || '0'; q.dispatchEvent(new Event('input')); });
     if (mode === 'compra') {
-      q.oninput = () => { s.value = inNum(r2(num(q.value) * num(u.value))); onChange(); };
-      u.oninput = () => { s.value = inNum(r2(num(q.value) * num(u.value))); onChange(); };
-      s.oninput = () => { const qq = num(q.value); if (qq) u.value = inNum(r3(num(s.value) / qq)); onChange(); };
-    } else q.oninput = () => { atualizaInfo(row); onChange && onChange(); };
-    row.querySelector('.rm').onclick = () => { row.remove(); onChange && onChange(); };
-    atualizaInfo(row);
+      q.oninput = () => { s.value = inNum(r2(num(q.value) * num(u.value))); atualiza(row); };
+      u.oninput = () => { s.value = inNum(r2(num(q.value) * num(u.value))); atualiza(row); };
+      s.oninput = () => { const qq = num(q.value); if (qq) u.value = inNum(r3(num(s.value) / qq)); atualiza(row); };
+    } else q.oninput = () => atualiza(row);
+    $('.rm', row).onclick = () => { row.remove(); if (!$('.it', wrap)) addRow({}); onChange && onChange(); };
+    atualiza(row, true);
   };
   const addRow = it => { const t = document.createElement('div'); t.innerHTML = rowHtml(it); const row = t.firstElementChild; wrap.appendChild(row); bind(row); return row; };
   (itens.length ? itens : [{}]).forEach(addRow);
-  $('[data-add]', box).onclick = () => { addRow({}).querySelector('select').focus(); };
+  $('[data-add]', box).onclick = () => { $('.acin', addRow({})).focus(); };
   return {
+    // linhas com texto digitado mas sem item escolhido
+    semItem() { const r = $$('.it', wrap).filter(row => !row.dataset.pid && $('.acin', row).value.trim()); r.forEach(row => $('.acin', row).classList.add('warn')); return r.length; },
     read() {
       return $$('.it', wrap).map(row => {
-        const pid = row.querySelector('[data-k=p]').value; if (!pid || pid === '__novo') return null;
-        const p = getP(pid); const q = num(row.querySelector('[data-k=q]').value); if (!(q > 0)) return null;
-        const nome = p?.nome || itens.find(i => i.produtoId === pid)?.nome || '';
-        return mode === 'compra' ? { produtoId: pid, nome, qtd: r3(q), valorUnit: r3(num(row.querySelector('[data-k=u]').value)) }
+        const pid = row.dataset.pid; if (!pid) return null;
+        const q = num($('[data-k=q]', row).value); if (!(q > 0)) return null;
+        const nome = prod(pid)?.nome || row.dataset.nome || '';
+        return mode === 'compra' ? { produtoId: pid, nome, qtd: r3(q), valorUnit: r3(num($('[data-k=u]', row).value)) }
           : { produtoId: pid, nome, qtd: r3(q), custoUnit: r3(custoDe(row)) };
       }).filter(Boolean);
     },
@@ -592,43 +768,45 @@ function itemsEditor(box, itens, mode, onChange) {
 // ---------------------------------------------------------------- COMPRAS
 let buscaCompra = '';
 function vCompras() {
-  app.innerHTML = `<h2>Compras</h2><input class="search" id="busca" placeholder="Buscar por local ou item…" value="${esc(buscaCompra)}"><div id="lista"></div>
+  app.innerHTML = `<h2>Compras</h2>${state.compras.length ? `<input class="search" id="busca" placeholder="Buscar por local ou item…" value="${esc(buscaCompra)}">` : ''}<div id="lista"></div>
     <button class="fab" data-act="novaCompra">＋ Compra</button>`;
   const desenha = () => {
     const b = buscaCompra.toLowerCase();
     const C = state.compras.filter(c => !b || (c.local || '').toLowerCase().includes(b) || c.itens.some(i => (i.nome || '').toLowerCase().includes(b)))
       .sort((a, b) => (b.data || '').localeCompare(a.data || '') || (b.criadoEm || 0) - (a.criadoEm || 0));
-    if (!C.length) { $('#lista').innerHTML = `<div class="card empty">${state.compras.length ? 'Nenhuma compra encontrada' : 'Nenhuma compra registrada ainda.<br>Toque em <b>＋ Compra</b> para registrar o que foi comprado, onde e quanto custou.'}</div>`; return; }
+    if (!C.length) { $('#lista').innerHTML = state.compras.length ? '<div class="empty">Nenhuma compra encontrada</div>' : `<div class="card empty"><div style="font-size:36px">🛒</div><b>Nenhuma compra ainda</b><p class="small">Toque em <b>＋ Compra</b> e anote o que comprou, onde e quanto pagou. Os itens entram no estoque sozinhos.</p></div>`; return; }
     const grupos = {}; C.forEach(c => (grupos[(c.data || '').slice(0, 7)] ||= []).push(c));
     $('#lista').innerHTML = Object.entries(grupos).map(([m, cs]) => `<h3 style="display:flex;justify-content:space-between"><span>${m ? fmtMes(m) : 'Sem data'}</span><span class="num">${brl(cs.reduce((s, c) => s + (c.total || 0), 0))}</span></h3>
-      <div class="list">${cs.map(c => `<div class="row" data-c="${c.id}"><div class="main"><div class="t">${esc(c.local || 'Sem local')}</div><div class="d">${fmtD(c.data)} · ${esc(c.itens.map(i => i.nome).slice(0, 3).join(', '))}${c.itens.length > 3 ? '…' : ''}</div></div><div class="r"><b>${brl(c.total)}</b><div class="d">${c.itens.length} item(ns)</div></div></div>`).join('')}</div>`).join('');
+      <div class="list">${cs.map(c => `<div class="row" data-c="${c.id}"><div class="main"><div class="t">${esc(c.local || 'Sem local')}</div><div class="d">${fmtD(c.data)} · ${esc(c.itens.map(i => i.nome).slice(0, 3).join(', '))}${c.itens.length > 3 ? '…' : ''}${c.por ? ' · por ' + esc(c.por) : ''}</div></div><div class="r"><b>${brl(c.total)}</b><div class="d">${c.itens.length} item(ns)</div></div></div>`).join('')}</div>`).join('');
     $$('[data-c]', app).forEach(r => r.onclick = () => formCompra(state.compras.find(c => c.id === r.dataset.c)));
   };
-  $('#busca').oninput = e => { buscaCompra = e.target.value; desenha(); };
+  const bu = $('#busca'); if (bu) bu.oninput = e => { buscaCompra = e.target.value; desenha(); };
   desenha(); bindCommon();
 }
 function formCompra(c) {
   const novo = !c; c = c || { data: hoje(), local: '', itens: [] };
-  const locais = [...new Set(state.compras.map(x => x.local).filter(Boolean))].sort();
+  const recentes = [...new Map([...state.compras].sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0)).filter(x => x.local).map(x => [x.local.toLowerCase(), x.local])).values()].slice(0, 6);
   openSheet(novo ? 'Nova compra' : 'Editar compra', `
     <form id="fc">
-      <div class="two"><label class="f">Data<input type="date" name="data" value="${esc(c.data)}" required></label>
-      <label class="f">Local da compra<input name="local" list="locais" value="${esc(c.local)}" placeholder="Ex.: Atacadão"></label></div>
-      <datalist id="locais">${locais.map(l => `<option value="${esc(l)}">`).join('')}</datalist>
-      <h3>Itens comprados</h3><div id="itens"></div>
-      <div class="total"><span>Total</span><span id="tot" class="num"></span></div>
-      <label class="f">Observação<input name="obs" value="${esc(c.obs)}" placeholder="Opcional"></label>
-      <div class="btns"><button class="btn" style="flex:1">Salvar compra</button>${novo ? '' : '<button type="button" class="btn danger" id="del">Excluir</button>'}</div>
-      <p class="small muted">Ao salvar, as quantidades entram no estoque e o custo médio de cada item é atualizado.</p>
+      <label class="f">Onde comprou?<input name="local" value="${esc(c.local)}" placeholder="Ex.: Atacadão, Assaí, mercado do bairro" autocomplete="off"></label>
+      ${recentes.length ? `<div class="chips mini">${recentes.map(l => `<button type="button" class="chip" data-loc="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}
+      <label class="f inline">Data da compra <input type="date" name="data" value="${esc(c.data)}" required></label>
+      <h3>O que comprou</h3><div id="itens"></div>
+      <label class="f" style="margin-top:12px">Observação (opcional)<input name="obs" value="${esc(c.obs)}" placeholder="Ex.: pago no Pix"></label>
+      ${novo ? '' : '<button type="button" class="btn danger sm" id="del" style="margin-top:4px">Excluir compra</button>'}
+      <div class="sfoot"><div><small class="muted">Total da compra</small><div id="tot" class="num"></div></div><button class="btn big">Salvar compra</button></div>
     </form>`, (el, sh) => {
     const f = $('#fc', el);
+    $$('[data-loc]', el).forEach(b => b.onclick = () => { f.local.value = b.dataset.loc; $$('[data-loc]', el).forEach(x => x.classList.toggle('on', x === b)); });
     const tot = () => $('#tot', el).textContent = brl(ed.read().reduce((s, i) => s + i.qtd * i.valorUnit, 0));
     const ed = itemsEditor($('#itens', el), c.itens, 'compra', tot); tot();
+    if (novo) setTimeout(() => (recentes.length ? $('.acin', el) : f.local).focus(), 80);
     f.onsubmit = e => {
       e.preventDefault();
+      if (ed.semItem()) return toast('Toque no nome do item na lista (ou em "Cadastrar") para confirmar');
       const itens = ed.read(); if (!itens.length) return toast('Adicione pelo menos um item com quantidade');
-      const nova = { data: f.data.value, local: f.local.value.trim(), itens, total: r2(itens.reduce((s, i) => s + i.qtd * i.valorUnit, 0)), obs: f.obs.value.trim(), criadoEm: c.criadoEm || Date.now(), por: state.user?.email || '' };
-      salvarCompra(novo ? null : c, nova); sh.close(); toast('Compra salva');
+      const nova = { data: f.data.value, local: f.local.value.trim(), itens, total: r2(itens.reduce((s, i) => s + i.qtd * i.valorUnit, 0)), obs: f.obs.value.trim(), criadoEm: c.criadoEm || Date.now(), por: c.por || nomeUsuario() };
+      salvarCompra(novo ? null : c, nova); sh.close(); toast('Compra salva ✔ Estoque atualizado');
     };
     if (!novo) $('#del', el).onclick = () => { if (confirm('Excluir esta compra? As quantidades saem do estoque.')) { excluirCompra(c); sh.close(); toast('Compra excluída'); } };
   });
@@ -638,28 +816,72 @@ function formCompra(c) {
 let filtroEv = 'prox';
 const STATUS = { orcamento: ['Orçamento', 'orc'], confirmado: ['Confirmado', 'conf'], realizado: ['Realizado', 'real'] };
 function rowEvento(e) {
-  const st = STATUS[e.status] || STATUS.orcamento; const l = lucroEvento(e);
-  return `<div class="row" data-ev="${e.id}"><div class="main"><div class="t">${esc(e.nome || 'Evento')}</div><div class="d">${fmtD(e.data)} · ${e.convidados || 0} conv. ${e.cliente ? '· ' + esc(e.cliente) : ''}</div><span class="tag ${st[1]}">${st[0]}</span> ${e.baixado ? '<span class="tag ok">estoque baixado</span>' : ''}</div>
-    <div class="r"><b>${brl(e.preco)}</b><div class="d ${l < 0 ? 'neg' : 'pos'}">lucro ${brl(l)}</div></div></div>`;
+  const st = STATUS[e.status] || STATUS.orcamento; const l = lucroEvento(e); const g = somaGastos(e.id);
+  return `<div class="row" data-ev="${e.id}"><div class="main"><div class="t">${esc(e.nome || 'Evento')}</div><div class="d">${fmtD(e.data)}${e.convidados ? ' · ' + e.convidados + ' conv.' : ''}${e.cliente ? ' · ' + esc(e.cliente) : ''}</div>
+    ${eventoPendente(e) ? '<span class="tag orc">⚠️ completar</span> ' : `<span class="tag ${st[1]}">${st[0]}</span> `}${e.baixado ? '<span class="tag ok">estoque baixado</span>' : ''}</div>
+    <div class="r">${e.preco ? `<b>${brl(e.preco)}</b><div class="d ${l < 0 ? 'neg' : 'pos'}">lucro ${brl(l)}</div>` : `<div class="d">gastos</div><b>${brl(g)}</b>`}</div></div>`;
 }
 function vEventos() {
   let E = [...state.eventos];
+  const nPend = E.filter(eventoPendente).length;
+  if (filtroEv === 'pend' && !nPend) filtroEv = 'prox';
   if (filtroEv === 'prox') E = E.filter(e => e.status !== 'realizado').sort((a, b) => (a.data || '').localeCompare(b.data || ''));
+  else if (filtroEv === 'pend') E = E.filter(eventoPendente).sort((a, b) => (b.data || '').localeCompare(a.data || ''));
   else if (filtroEv === 'real') E = E.filter(e => e.status === 'realizado').sort((a, b) => (b.data || '').localeCompare(a.data || ''));
   else E.sort((a, b) => (b.data || '').localeCompare(a.data || ''));
   const real = state.eventos.filter(e => e.status === 'realizado');
   app.innerHTML = `<h2>Eventos</h2>
-    <div class="chips">${[['prox', 'A realizar'], ['real', 'Realizados'], ['todos', 'Todos']].map(([k, l]) => `<button class="chip ${filtroEv === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+    <button class="rapido" data-act="gastoRapido"><span>⚡</span><div><b>Gasto rápido</b><small>Está no evento? Anote só o valor agora e complete o resto depois.</small></div></button>
+    <div class="chips">${[['prox', 'A realizar'], ...(nPend ? [['pend', `⚠️ Completar (${nPend})`]] : []), ['real', 'Realizados'], ['todos', 'Todos']].map(([k, l]) => `<button class="chip ${filtroEv === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
     ${filtroEv === 'real' && real.length ? `<div class="grid" style="margin-bottom:12px"><div class="kpi"><div class="l">Faturado</div><div class="v">${brl(real.reduce((s, e) => s + (Number(e.preco) || 0), 0))}</div></div><div class="kpi"><div class="l">Lucro total</div><div class="v">${brl(real.reduce((s, e) => s + lucroEvento(e), 0))}</div></div></div>` : ''}
-    <div class="list">${E.length ? E.map(rowEvento).join('') : '<div class="empty">Nenhum evento aqui.<br>Crie um em <b>＋ Evento</b> ou a partir de um orçamento.</div>'}</div>
+    <div class="list">${E.length ? E.map(rowEvento).join('') : '<div class="empty">Nenhum evento aqui.<br>Crie um em <b>＋ Evento</b>, use o <b>Gasto rápido</b> ou salve um orçamento.</div>'}</div>
     <button class="fab" data-act="novoEvento">＋ Evento</button>`;
   $$('[data-f]').forEach(b => b.onclick = () => { filtroEv = b.dataset.f; render(); });
   bindCommon();
 }
+
+// Gasto rápido: valor + o quê + qual evento. Se não houver evento, cria um "a completar".
+const CATS_GASTO = ['Bebida', 'Gelo', 'Descartáveis', 'Frutas', 'Transporte', 'Equipe', 'Alimentação', 'Outro'];
+function gastoRapido(eventoFixo, onSaved) {
+  const opcoes = state.eventos.filter(e => e.status !== 'realizado' || e.data === hoje())
+    .sort((a, b) => Math.abs(new Date(a.data) - new Date(hoje())) - Math.abs(new Date(b.data) - new Date(hoje()))).slice(0, 5);
+  let evSel = eventoFixo || (opcoes.find(e => e.data === hoje())?.id) || '__novo';
+  let cat = '';
+  openSheet('⚡ Gasto rápido', `
+    <form id="fg">
+      <label class="f">Quanto gastou?<div class="money"><span>R$</span><input name="valor" inputmode="decimal" placeholder="0,00" required></div></label>
+      <div class="f">Com o quê?<div class="chips wrap" id="gCat">${CATS_GASTO.map(c => `<button type="button" class="chip" data-g="${c}">${c}</button>`).join('')}</div></div>
+      <label class="f">Detalhe (opcional)<input name="desc" placeholder="Ex.: 10 sacos de gelo no posto"></label>
+      ${eventoFixo ? '' : `<div class="f">De qual evento?<div class="chips wrap" id="gEv">${opcoes.map(e => `<button type="button" class="chip ${evSel === e.id ? 'on' : ''}" data-e="${e.id}">${esc(e.nome || 'Evento')} · ${fmtD(e.data).slice(0, 5)}</button>`).join('')}<button type="button" class="chip ${evSel === '__novo' ? 'on' : ''}" data-e="__novo">➕ Evento novo (completo depois)</button></div></div>`}
+      <div class="sfoot"><span class="small muted">Dá para completar tudo depois</span><button class="btn big">Anotar gasto</button></div>
+    </form>`, (el, sh) => {
+    const f = $('#fg', el);
+    setTimeout(() => f.valor.focus(), 80);
+    $$('[data-g]', el).forEach(b => b.onclick = () => { cat = cat === b.dataset.g ? '' : b.dataset.g; $$('[data-g]', el).forEach(x => x.classList.toggle('on', x.dataset.g === cat)); });
+    $$('[data-e]', el).forEach(b => b.onclick = () => { evSel = b.dataset.e; $$('[data-e]', el).forEach(x => x.classList.toggle('on', x === b)); });
+    f.onsubmit = e => {
+      e.preventDefault();
+      const valor = r2(num(f.valor.value)); if (!(valor > 0)) return toast('Digite o valor gasto');
+      let eventoId = evSel; let criou = false;
+      store.batch(() => {
+        if (eventoId === '__novo') {
+          eventoId = store.add('eventos', { nome: 'Evento de ' + fmtD(hoje()).slice(0, 5), data: hoje(), status: 'confirmado', convidados: 0, horas: 0, preco: 0, outrosCustos: 0, itens: [], pendente: true, criadoEm: Date.now(), por: nomeUsuario() });
+          criou = true;
+        }
+        store.add('gastos', { eventoId, valor, categoria: cat || 'Outro', descricao: f.desc.value.trim(), data: hoje(), criadoEm: Date.now(), por: nomeUsuario() });
+      });
+      sh.close(); toast(criou ? 'Gasto anotado ✔ Complete o evento depois' : 'Gasto anotado ✔');
+      if (onSaved) onSaved();
+    };
+  });
+}
+
 function formEvento(ev, preset) {
   const novo = !ev; ev = ev || { data: hoje(), status: 'orcamento', convidados: 100, horas: 5, itens: [], ...(preset || {}) };
-  openSheet(novo ? 'Novo evento' : 'Evento', `
+  const pend = eventoPendente(ev);
+  openSheet(novo ? 'Novo evento' : (pend ? 'Completar evento' : 'Evento'), `
     <form id="fe">
+      ${pend ? '<div class="note">⚠️ Este evento foi criado por um <b>gasto rápido</b>. Preencha o nome, o número de convidados e o valor cobrado para ele ficar completo.</div>' : ''}
       <label class="f">Nome do evento<input name="nome" required value="${esc(ev.nome)}" placeholder="Ex.: Casamento Ana e João"></label>
       <div class="two"><label class="f">Cliente<input name="cliente" value="${esc(ev.cliente)}"></label><label class="f">Data<input type="date" name="data" value="${esc(ev.data)}"></label></div>
       <label class="f">Local do evento<input name="local" value="${esc(ev.local)}"></label>
@@ -668,9 +890,10 @@ function formEvento(ev, preset) {
       <label class="f">Situação<select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${ev.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label></div>
       <div class="two"><label class="f">Valor cobrado (R$)<input name="preco" inputmode="decimal" value="${inNum(ev.preco)}"></label>
       <label class="f">Outros custos (R$)<input name="outrosCustos" inputmode="decimal" value="${inNum(ev.outrosCustos)}" placeholder="equipe, transporte…"></label></div>
-      <h3>Bebidas e componentes usados</h3>
+      ${novo ? '' : `<h3>Gastos anotados</h3><div id="gastos"></div>`}
+      <h3>Bebidas e componentes do estoque</h3>
       <div id="itens"></div>
-      <button type="button" class="btn sec sm" id="auto" style="margin-top:6px">🧮 Calcular itens pela regra do orçamento</button>
+      <button type="button" class="btn sec sm" id="auto" style="margin-top:6px">🧮 Calcular pela regra do orçamento</button>
       <div class="card" style="margin-top:12px" id="res"></div>
       <label class="f">Observação<input name="obs" value="${esc(ev.obs)}"></label>
       <div class="btns"><button class="btn" style="flex:1">Salvar</button>
@@ -678,27 +901,45 @@ function formEvento(ev, preset) {
       <p class="small muted">"Dar baixa" tira do estoque as quantidades usadas no evento. Faça isso depois do evento, com as quantidades reais.</p>
     </form>`, (el, sh) => {
     const f = $('#fe', el);
+    const desenhaGastos = () => {
+      const box = $('#gastos', el); if (!box) return;
+      const G = gastosDe(ev.id);
+      box.innerHTML = `<div class="list">${G.map(g => `<div class="row" style="cursor:default"><div class="main"><div class="t">${esc(g.categoria || 'Gasto')}${g.descricao ? ' · <span class="muted">' + esc(g.descricao) + '</span>' : ''}</div><div class="d">${fmtD(g.data)}${g.por ? ' · por ' + esc(g.por) : ''}</div></div><div class="r"><b>${brl(g.valor)}</b></div><button type="button" class="rm" data-gdel="${g.id}" aria-label="Apagar gasto">✕</button></div>`).join('') || '<div class="empty small">Nenhum gasto anotado</div>'}</div>
+        <button type="button" class="btn sec sm" id="gAdd">⚡ Anotar gasto</button>`;
+      $$('[data-gdel]', box).forEach(b => b.onclick = () => { if (confirm('Apagar este gasto?')) { store.remove('gastos', b.dataset.gdel); desenhaGastos(); res(); } });
+      $('#gAdd', box).onclick = () => gastoRapido(ev.id, () => { desenhaGastos(); res(); });
+    };
     const res = () => {
       const tmp = { preco: num(f.preco.value), outrosCustos: num(f.outrosCustos.value), itens: ed.read() };
-      const ci = custoItens(tmp), l = lucroEvento(tmp);
+      const g = novo ? 0 : somaGastos(ev.id);
+      const ci = custoItens(tmp), l = lucroEvento(tmp, g);
       const beb = tmp.itens.filter(i => prod(i.produtoId)?.categoria === 'bebida').reduce((s, i) => s + i.qtd * i.custoUnit, 0);
-      $('#res', el).innerHTML = `<div style="display:flex;justify-content:space-between"><span>Custo com bebidas</span><b class="num">${brl(beb)}</b></div>
-        <div style="display:flex;justify-content:space-between"><span>Custo com componentes</span><b class="num">${brl(ci - beb)}</b></div>
-        <div style="display:flex;justify-content:space-between"><span>Outros custos</span><b class="num">${brl(tmp.outrosCustos)}</b></div>
-        <div class="total" style="border-top:1px solid var(--line);margin-top:6px"><span>Lucro</span><span class="${l < 0 ? 'neg' : 'pos'}">${brl(l)}</span></div>
-        ${tmp.preco ? `<div class="small muted">Margem sobre o valor cobrado: ${fmtN(l / tmp.preco * 100, 1)}%</div>` : ''}`;
+      const linha = (a, b) => `<div style="display:flex;justify-content:space-between"><span>${a}</span><b class="num">${b}</b></div>`;
+      $('#res', el).innerHTML = linha('Bebidas do estoque', brl(beb)) + linha('Componentes do estoque', brl(ci - beb)) + (g ? linha('Gastos anotados', brl(g)) : '') + linha('Outros custos', brl(tmp.outrosCustos)) +
+        `<div class="total" style="border-top:1px solid var(--line);margin-top:6px"><span>Lucro</span><span class="${l < 0 ? 'neg' : 'pos'}">${brl(l)}</span></div>
+        ${tmp.preco ? `<div class="small muted">Margem sobre o valor cobrado: ${fmtN(l / tmp.preco * 100, 1)}%</div>` : '<div class="small muted">Informe o valor cobrado para ver o lucro.</div>'}`;
     };
     const ed = itemsEditor($('#itens', el), ev.itens || [], 'evento', res);
-    ['preco', 'outrosCustos'].forEach(n => f[n].oninput = res); res();
+    ['preco', 'outrosCustos'].forEach(n => f[n].oninput = res);
+    desenhaGastos(); res();
     $('#auto', el).onclick = () => {
-      if (!state.config.componentes?.length && !state.config.mix?.length) return toast('Configure as regras do orçamento primeiro (⚙️)');
+      if (!state.config.componentes?.length && !state.config.mix?.length) return toast('Monte as regras primeiro na aba Orçamento');
       const o = { convidados: num(f.convidados.value), horas: num(f.horas.value), perc: state.config.percBebem, mix: state.config.mix, outros: 0, margem: 0 };
       const r = calcOrcamento(o, state.config);
       ed.set(r.lista.map(l => ({ produtoId: l.p.id, nome: l.p.nome, qtd: l.qtd, custoUnit: l.p.custoMedio || 0 })));
       toast('Itens calculados — ajuste se precisar');
     };
-    const coleta = () => ({ nome: f.nome.value.trim(), cliente: f.cliente.value.trim(), data: f.data.value, local: f.local.value.trim(), convidados: num(f.convidados.value), horas: num(f.horas.value), status: f.status.value, preco: num(f.preco.value), outrosCustos: num(f.outrosCustos.value), itens: ed.read(), obs: f.obs.value.trim(), baixado: !!ev.baixado, criadoEm: ev.criadoEm || Date.now(), por: ev.por || state.user?.email || '' });
-    f.onsubmit = e => { e.preventDefault(); salvarEvento(novo ? null : ev, coleta()); sh.close(); toast('Evento salvo'); };
+    const coleta = () => {
+      const d = { nome: f.nome.value.trim(), cliente: f.cliente.value.trim(), data: f.data.value, local: f.local.value.trim(), convidados: num(f.convidados.value), horas: num(f.horas.value), status: f.status.value, preco: num(f.preco.value), outrosCustos: num(f.outrosCustos.value), itens: ed.read(), obs: f.obs.value.trim(), baixado: !!ev.baixado, criadoEm: ev.criadoEm || Date.now(), por: ev.por || nomeUsuario() };
+      d.pendente = pend ? !(d.convidados > 0 && d.preco > 0 && d.nome && !/^Evento de \d\d\/\d\d$/.test(d.nome)) : false;
+      return d;
+    };
+    f.onsubmit = e => {
+      e.preventDefault();
+      if (ed.semItem()) return toast('Toque no nome do item na lista para confirmar');
+      const d = coleta(); salvarEvento(novo ? null : ev, d); sh.close();
+      toast(d.pendente ? 'Salvo. Ainda faltam convidados ou valor cobrado.' : 'Evento salvo ✔');
+    };
     if (!novo) {
       $('#baixa', el).onclick = () => {
         const d = coleta();
@@ -709,7 +950,7 @@ function formEvento(ev, preset) {
         } else { if (!confirm('Devolver ao estoque os itens deste evento?')) return; d.baixado = false; }
         salvarEvento(ev, d); sh.close(); toast(d.baixado ? 'Estoque atualizado' : 'Baixa desfeita');
       };
-      $('#del', el).onclick = () => { if (confirm('Excluir este evento?' + (ev.baixado ? ' Os itens voltam para o estoque.' : ''))) { excluirEvento(ev); sh.close(); toast('Evento excluído'); } };
+      $('#del', el).onclick = () => { if (confirm('Excluir este evento e os gastos anotados nele?' + (ev.baixado ? ' Os itens voltam para o estoque.' : ''))) { excluirEvento(ev); sh.close(); toast('Evento excluído'); } };
     }
   });
 }
@@ -718,47 +959,69 @@ function formEvento(ev, preset) {
 let orc = null;
 function vOrcamento() {
   const cfg = state.config;
-  if (!orc) orc = { nome: '', convidados: 100, horas: 5, perc: cfg.percBebem, margem: cfg.margem, outros: 0, mix: JSON.parse(JSON.stringify(cfg.mix || [])) };
-  const beb = state.produtos.filter(p => p.categoria === 'bebida').sort((a, b) => a.nome.localeCompare(b.nome));
+  if (!orc) orc = { convidados: 100, horas: 5, perc: cfg.percBebem, margem: cfg.margem, outros: 0, mix: JSON.parse(JSON.stringify(cfg.mix || [])) };
+  const beb = state.produtos.filter(p => p.categoria === 'bebida').sort(byNome);
+  const semVol = beb.filter(p => !p.volumeMl);
   app.innerHTML = `<h2>Orçamento de open bar</h2>
-    ${!state.produtos.length ? `<div class="note">Cadastre os itens do estoque primeiro (ou <a href="#" data-act="seed">carregue os itens comuns</a>) para o cálculo funcionar.</div>` : ''}
+    <p class="muted small" style="margin-top:-6px">Descubra quanto vai precisar de bebida e de material, o que falta comprar e quanto cobrar. Os preços vêm do custo das suas compras.</p>
     <div class="card">
+      <div class="stp"><span>1</span>A festa</div>
       <div class="three"><label class="f">Convidados<input id="o_conv" inputmode="numeric" value="${inNum(orc.convidados)}"></label>
       <label class="f">Horas de festa<input id="o_horas" inputmode="decimal" value="${inNum(orc.horas)}"></label>
       <label class="f">% que bebe álcool<input id="o_perc" inputmode="numeric" value="${inNum(orc.perc)}"></label></div>
-      <h3 style="margin-top:4px">Bebidas do pacote (divisão das doses)</h3>
-      <div id="mix">${(orc.mix || []).map((m, i) => `<div style="display:grid;grid-template-columns:1fr 90px auto;gap:6px;margin-bottom:6px">
-        <select data-mi="${i}" style="padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--field);color:var(--ink)">${beb.map(p => `<option value="${p.id}" ${p.id === m.produtoId ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</select>
-        <input data-mp="${i}" inputmode="numeric" value="${inNum(m.perc)}" style="padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--field);color:var(--ink)" aria-label="Porcentagem">
-        <button class="rm" data-mr="${i}" style="border:0;background:var(--t-bad);color:var(--bad);border-radius:9px;padding:0 11px">✕</button></div>`).join('')}</div>
-      <div class="btns" style="margin-top:4px"><button class="btn sec sm" id="mixAdd" ${beb.length ? '' : 'disabled'}>＋ Bebida</button><button class="btn sec sm" id="mixPad">Salvar como padrão</button></div>
-      <div class="small muted" id="mixSoma" style="margin-top:6px"></div>
+      <span class="hint" style="margin-top:-4px">Crianças e quem não bebe ficam de fora da conta das doses.</span>
     </div>
-    <div class="card"><div class="two"><label class="f">Outros custos (R$)<input id="o_outros" inputmode="decimal" value="${inNum(orc.outros)}" placeholder="equipe, transporte…"></label>
-      <label class="f">Margem de lucro (%)<input id="o_margem" inputmode="numeric" value="${inNum(orc.margem)}"></label></div></div>
+    <div class="card">
+      <div class="stp"><span>2</span>Bebidas do pacote</div>
+      <span class="hint" style="margin:-2px 0 10px">Escolha as bebidas e quanto de cada uma vai sair. Ex.: 40% vodka, 30% cachaça… A soma deve dar 100%.</span>
+      ${!beb.length ? `<div class="note">Cadastre as bebidas no <a href="#estoque">Estoque</a> (com o volume da garrafa em ml) para poder montar o pacote.</div>` : ''}
+      <div id="mix">${(orc.mix || []).map((m, i) => `<div class="mixr">
+        <select data-mi="${i}">${beb.map(p => `<option value="${p.id}" ${p.id === m.produtoId ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</select>
+        <div class="pct"><input data-mp="${i}" inputmode="numeric" value="${inNum(m.perc)}" aria-label="Porcentagem"><span>%</span></div>
+        <button class="rm" data-mr="${i}" aria-label="Remover">✕</button></div>`).join('')}</div>
+      <div class="btns" style="margin-top:4px"><button class="btn sec sm" id="mixAdd" ${beb.length ? '' : 'disabled'}>＋ Bebida</button>${orc.mix.length ? '<button class="btn sec sm" id="mixPad">Usar sempre este pacote</button>' : ''}</div>
+      <div class="small" id="mixSoma" style="margin-top:8px"></div>
+      ${semVol.length ? `<div class="hint" style="margin-top:6px">⚠️ Sem volume (ml) cadastrado: ${semVol.map(p => esc(p.nome)).join(', ')}. Edite no Estoque.</div>` : ''}
+    </div>
+    <div class="card">
+      <div class="stp"><span>3</span>Custos extras e lucro</div>
+      <div class="two"><label class="f">Outros custos (R$)<input id="o_outros" inputmode="decimal" value="${inNum(orc.outros)}" placeholder="0,00"><span class="hint">Equipe, transporte, aluguel de material…</span></label>
+      <label class="f">Margem de lucro (%)<input id="o_margem" inputmode="numeric" value="${inNum(orc.margem)}"><span class="hint">100% = cobrar o dobro do custo.</span></label></div>
+    </div>
+    <div class="stp" style="margin:16px 2px 8px"><span>4</span>Resultado</div>
     <div id="out"></div>`;
   const out = () => {
     const r = calcOrcamento(orc, cfg);
     const soma = (orc.mix || []).reduce((s, m) => s + (Number(m.perc) || 0), 0);
-    $('#mixSoma').innerHTML = orc.mix.length ? `Soma: <b class="${Math.round(soma) === 100 ? 'pos' : 'neg'}">${fmtN(soma, 1)}%</b>${Math.round(soma) === 100 ? '' : ' (o ideal é 100%)'}` : 'Adicione as bebidas que entram no pacote.';
+    $('#mixSoma').innerHTML = orc.mix.length ? `Soma: <b class="${Math.round(soma) === 100 ? 'pos' : 'neg'}">${fmtN(soma, 1)}%</b>${Math.round(soma) === 100 ? ' ✔' : ' (o ideal é 100%)'}` : '';
+    const litros = r.doses * cfg.mlDose / 1000;
     $('#out').innerHTML = `
-      <div class="grid"><div class="kpi"><div class="l">Doses estimadas</div><div class="v">${fmtN(r.doses, 0)}</div><div class="s">${fmtN(r.dosesPP, 1)} por pessoa que bebe</div></div>
-      <div class="kpi"><div class="l">Custo total</div><div class="v">${brl(r.total)}</div><div class="s">itens ${brl(r.custo)}</div></div>
-      <div class="kpi"><div class="l">Preço sugerido</div><div class="v">${brl(r.preco)}</div><div class="s">margem ${fmtN(orc.margem, 0)}%</div></div>
+      <div class="grid"><div class="kpi"><div class="l">Doses estimadas</div><div class="v">${fmtN(r.doses, 0)}</div><div class="s">≈ ${fmtN(litros, 1)} L de destilado</div></div>
+      <div class="kpi"><div class="l">Custo total</div><div class="v">${brl(r.total)}</div><div class="s">itens + outros custos</div></div>
+      <div class="kpi hl"><div class="l">Cobrar (sugestão)</div><div class="v">${brl(r.preco)}</div><div class="s">com ${fmtN(orc.margem, 0)}% de margem</div></div>
       <div class="kpi"><div class="l">Por convidado</div><div class="v">${brl(r.porPessoa)}</div><div class="s">${orc.convidados || 0} convidados</div></div></div>
       ${r.avisos.length ? `<div class="note" style="margin-top:12px">${r.avisos.map(esc).join('<br>')}</div>` : ''}
-      <h3>Lista de itens</h3>
+      <h3>O que vai precisar</h3>
       <div class="card scroll">${r.lista.length ? `<table class="t"><tr><th>Item</th><th>Precisa</th><th>Tem</th><th>Falta</th><th>Custo R$</th></tr>
         ${r.lista.map(l => `<tr><td>${esc(l.p.nome)}<div class="small muted">${esc(l.p.unidade)}</div></td><td>${fmtN(l.qtd)}</td><td>${fmtN(l.estoque)}</td><td class="${l.falta > 0 ? 'neg' : ''}"><b>${l.falta > 0 ? fmtN(l.falta) : '—'}</b></td><td>${money(l.custo)}</td></tr>`).join('')}
-        <tr><td><b>Total</b></td><td></td><td></td><td></td><td><b>${money(r.custo)}</b></td></tr><tr><td colspan="4" class="small">Custo do que falta comprar</td><td class="small">${money(r.custoFalta)}</td></tr></table>` : '<div class="empty small">Configure as bebidas do pacote e as regras de componentes (⚙️ no topo).</div>'}</div>
-      <div class="btns"><button class="btn" id="virarEv">Salvar como evento</button><button class="btn sec" id="share">Compartilhar lista do que falta</button><a class="btn sec" href="#config" style="text-decoration:none">Ajustar regras</a></div>
-      <p class="small muted">Regra atual: ${cfg.dosesPrimeiraHora} doses na 1ª hora + ${cfg.dosesHoraSeguinte} por hora seguinte, para quem bebe; ${cfg.mlDose} ml por dose. São estimativas iniciais — ajuste com a experiência do seu pai.</p>`;
+        <tr><td><b>Total</b></td><td></td><td></td><td></td><td><b>${money(r.custo)}</b></td></tr><tr><td colspan="4" class="small">Custo do que falta comprar</td><td class="small">${money(r.custoFalta)}</td></tr></table>` : '<div class="empty small">Monte o pacote de bebidas acima para ver a lista.</div>'}</div>
+      <div class="btns"><button class="btn" id="virarEv">Salvar como evento</button><button class="btn sec" id="share">Compartilhar o que falta</button></div>
+      <details class="card expl"><summary>Como esse cálculo funciona?</summary>
+        <ol>
+          <li><b>Quem bebe:</b> ${orc.convidados || 0} convidados × ${fmtN(orc.perc, 0)}% = <b>${fmtN(r.bebedores, 0)} pessoas</b>.</li>
+          <li><b>Doses por pessoa:</b> ${fmtN(cfg.dosesPrimeiraHora, 1)} na 1ª hora + ${fmtN(cfg.dosesHoraSeguinte, 1)} por hora seguinte = <b>${fmtN(r.dosesPP, 1)} doses</b> em ${fmtN(orc.horas, 1)} h.</li>
+          <li><b>Total:</b> ${fmtN(r.bebedores, 0)} × ${fmtN(r.dosesPP, 1)} = <b>${fmtN(r.doses, 0)} doses</b> de ${fmtN(cfg.mlDose, 0)} ml, divididas entre as bebidas do pacote e convertidas em garrafas.</li>
+          <li><b>Componentes</b> (gelo, copos, frutas…) seguem as regras "por convidado" ou "por dose" das configurações.</li>
+          <li><b>Preço:</b> custo dos itens + outros custos, mais ${fmtN(orc.margem, 0)}% de margem.</li>
+        </ol>
+        <p class="small muted">Esses números são estimativas. Ajuste as regras com a experiência dos eventos em <a href="#config">⚙️ Configurações</a>.</p>
+      </details>`;
     $('#virarEv').onclick = () => formEvento(null, { convidados: orc.convidados, horas: orc.horas, preco: Math.round(r.preco), outrosCustos: orc.outros, itens: r.lista.map(l => ({ produtoId: l.p.id, nome: l.p.nome, qtd: l.qtd, custoUnit: l.p.custoMedio || 0 })) });
     $('#share').onclick = () => {
       const falt = r.lista.filter(l => l.falta > 0);
       const txt = `Lista de compras — open bar ${orc.convidados} convidados, ${orc.horas}h\n` + (falt.length ? falt.map(l => `• ${l.p.nome}: ${fmtN(l.falta)} ${l.p.unidade}`).join('\n') + `\nEstimativa: ${brl(r.custoFalta)}` : 'Tudo já está em estoque.');
       if (navigator.share) navigator.share({ text: txt }).catch(() => { });
-      else navigator.clipboard?.writeText(txt).then(() => toast('Lista copiada'), () => alert(txt));
+      else if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => toast('Lista copiada'), () => toast('Não foi possível copiar'));
     };
   };
   const bindN = (id, k) => $(id).oninput = e => { orc[k] = num(e.target.value); out(); };
@@ -766,11 +1029,10 @@ function vOrcamento() {
   $$('[data-mi]').forEach(s => s.onchange = () => { orc.mix[+s.dataset.mi].produtoId = s.value; out(); });
   $$('[data-mp]').forEach(s => s.oninput = () => { orc.mix[+s.dataset.mp].perc = num(s.value); out(); });
   $$('[data-mr]').forEach(b => b.onclick = () => { orc.mix.splice(+b.dataset.mr, 1); render(); });
-  $('#mixAdd').onclick = () => { const usados = orc.mix.map(m => m.produtoId); const p = beb.find(x => !usados.includes(x.id)) || beb[0]; if (p) { orc.mix.push({ produtoId: p.id, perc: 0 }); render(); } };
-  $('#mixPad').onclick = () => { store.saveConfig({ ...state.config, mix: JSON.parse(JSON.stringify(orc.mix)), percBebem: orc.perc, margem: orc.margem }); toast('Padrão salvo'); };
+  $('#mixAdd').onclick = () => { const usados = orc.mix.map(m => m.produtoId); const p = beb.find(x => !usados.includes(x.id)) || beb[0]; if (p) { orc.mix.push({ produtoId: p.id, perc: orc.mix.length ? 0 : 100 }); render(); } };
+  const mp = $('#mixPad'); if (mp) mp.onclick = () => { store.saveConfig({ ...state.config, mix: JSON.parse(JSON.stringify(orc.mix)), percBebem: orc.perc, margem: orc.margem }); toast('Pacote salvo como padrão'); };
   out(); bindCommon();
 }
-
 // ---------------------------------------------------------------- TEMA (claro / escuro)
 const TEMA_KEY = 'gestao_open_bar_tema';
 function lerTema() { try { return localStorage.getItem(TEMA_KEY) || 'auto'; } catch (e) { return 'auto'; } }
@@ -789,6 +1051,51 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (tab === 'inicio' || tab === 'config') render(); });
 function installBanner() { return installEvt ? `<div class="card" style="display:flex;align-items:center;gap:10px"><div style="flex:1"><b>Instalar o app</b><div class="small muted">Fica com ícone na tela, como um app normal.</div></div><button class="btn acc" data-act="install">Instalar</button></div>` : ''; }
 const NO_APK = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+
+// ---------------------------------------------------------------- ATUALIZAÇÃO DO APP
+// O app instalado (APK) consulta o GitHub. Se houver versão nova, mostra um aviso
+// pedindo para atualizar, mas nunca bloqueia o uso.
+const VERSAO = Number(window.APP_VERSAO || 0);
+let atualizacao = null, ultimoAviso = 0;
+async function checarAtualizacao(manual) {
+  const repo = (window.ATUALIZACAO_REPO || '').trim();
+  if (!repo || (!NO_APK && !manual)) return;
+  try {
+    const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    const v = parseInt(String(j.tag_name || '').replace(/\D/g, ''), 10) || 0;
+    const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name || ''));
+    if (apk && v > VERSAO) {
+      atualizacao = { versao: v, url: apk.browser_download_url, notas: String(j.body || '').trim().slice(0, 600) };
+      if (tab === 'inicio' || tab === 'config') emit();
+      if (manual || Date.now() - ultimoAviso > 4 * 3600e3) avisoAtualizacao();
+    } else if (manual) toast(NO_APK ? 'Você já está na versão mais nova ✔' : 'Versão mais nova do APK: v' + v);
+  } catch (e) { if (manual) toast('Não foi possível procurar atualização. Verifique a internet.'); }
+}
+function baixarAtualizacao() {
+  if (!atualizacao) return;
+  toast('Baixando… quando terminar, toque no arquivo e em Instalar');
+  setTimeout(() => { location.href = atualizacao.url; }, 400);
+}
+function avisoAtualizacao() {
+  if (!atualizacao || stack.some(s => s.atualizacao)) return;
+  ultimoAviso = Date.now();
+  const sh = openSheet('🚀 Atualização disponível', `
+    <div class="upd"><div class="vv"><span>v${VERSAO || '?'}</span>→<b>v${atualizacao.versao}</b></div>
+      <p>Tem uma versão nova do <b>${esc(window.APP_NOME || 'app')}</b>. Atualize para receber as correções e novidades.</p>
+      ${atualizacao.notas ? `<div class="notas"><b>O que mudou</b><p>${esc(atualizacao.notas).replace(/\n/g, '<br>')}</p></div>` : ''}
+      <p class="small muted">O download abre no navegador. Quando terminar, toque no arquivo e em <b>Instalar</b>. Seu login e seus dados continuam iguais.</p></div>
+    <div class="btns"><button class="btn big" id="updOk">Atualizar agora</button><button class="btn sec big" id="updDepois">Agora não</button></div>
+    <p class="small muted center">Você pode continuar usando o app normalmente e atualizar depois.</p>`, (el, s2) => {
+    $('#updOk', el).onclick = () => { s2.close(); baixarAtualizacao(); };
+    $('#updDepois', el).onclick = () => s2.close();
+  });
+  sh.atualizacao = true;
+}
+function bannerAtualizacao() {
+  return atualizacao ? `<div class="card updbar"><span>🚀</span><div style="flex:1"><b>Atualização disponível (v${atualizacao.versao})</b><div class="small muted">Atualize quando puder.</div></div><button class="btn acc sm" data-act="atualizar">Atualizar</button></div>` : '';
+}
 function baixar(nome, conteudo, tipo) {
   if (NO_APK) {
     // dentro do APK não há pasta de downloads do navegador: copia o conteúdo para colar onde quiser
@@ -807,14 +1114,18 @@ function vConfig() {
   const P = [...state.produtos].sort((a, b) => a.nome.localeCompare(b.nome));
   const tema = lerTema();
   app.innerHTML = `<h2>Configurações</h2>
+    ${bannerAtualizacao()}
     ${installBanner()}
+    <h3>Sobre o app</h3>
+    <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><b>${esc(window.APP_NOME || 'Gestão WMix')}</b><div class="small muted">${NO_APK ? 'Versão instalada: v' + (VERSAO || '?') : 'Versão web (navegador)'}</div></div>
+      ${NO_APK || window.ATUALIZACAO_REPO ? '<button class="btn sec sm" id="procUpd">Procurar atualização</button>' : ''}</div></div>
     <h3>Aparência</h3>
     <div class="card"><div class="tema">${[['claro', '☀️', 'Claro'], ['escuro', '🌙', 'Escuro'], ['auto', '📱', 'Automático']].map(([k, i, l]) => `<button type="button" class="${tema === k ? 'on' : ''}" data-tema="${k}"><span>${i}</span>${l}</button>`).join('')}</div>
       <p class="small muted" style="margin:8px 0 0">Automático segue o tema do celular ou do computador. A escolha vale para este aparelho.</p></div>
     <div class="card"><b>Sincronização</b><p class="small" style="margin:6px 0 0">${state.mode === 'local'
       ? 'Modo local: os dados ficam só neste aparelho. Para usar em vários celulares e no PC ao mesmo tempo, configure o Supabase (veja o LEIAME).'
-      : `Conectado como <b>${esc(state.user?.email)}</b>. Os dados são compartilhados com todos da equipe e funcionam offline.`}</p>
-      ${state.mode === 'cloud' ? '<div class="btns"><button class="btn sec sm" id="sair">Sair</button></div>' : ''}</div>
+      : `Conectado como <b>${esc(nomeUsuario())}</b> (${esc(state.user?.email)}). Os dados são compartilhados com todos da equipe e funcionam offline.`}</p>
+      ${state.mode === 'cloud' ? '<div class="btns"><button class="btn sec sm" id="minhaConta">Ver sincronização</button><button class="btn sec sm" id="sair">Sair da conta</button></div>' : ''}</div>
     <h3>Regras do orçamento</h3>
     <div class="card"><form id="fr">
       <div class="two"><label class="f">Doses na 1ª hora (por pessoa)<input name="dosesPrimeiraHora" inputmode="decimal" value="${inNum(cfg.dosesPrimeiraHora)}"></label>
@@ -823,7 +1134,7 @@ function vConfig() {
       <label class="f">ml por dose<input name="mlDose" inputmode="numeric" value="${inNum(cfg.mlDose)}"></label>
       <label class="f">Margem de lucro padrão (%)<input name="margem" inputmode="numeric" value="${inNum(cfg.margem)}"></label></div>
       <h3 style="margin-top:6px">Componentes e extras por evento</h3>
-      <p class="small muted" style="margin-top:-4px">Quanto de cada item vai por convidado ou por dose. Ex.: gelo 1 kg por convidado; limão 0,03 kg por dose.</p>
+      <p class="small muted" style="margin-top:-4px">Quanto de cada item vai por convidado ou por dose servida. Ex.: gelo 1 kg por convidado, 3 copos por convidado, limão 0,03 kg por dose.${P.length ? '' : ' <b>Cadastre os itens no Estoque primeiro.</b>'}</p>
       <div id="regras">${(cfg.componentes || []).map(regraHtml(P)).join('')}</div>
       <div class="btns"><button type="button" class="btn sec sm" id="addRegra" ${P.length ? '' : 'disabled'}>＋ Regra</button></div>
       <div class="btns"><button class="btn" style="flex:1">Salvar regras</button></div>
@@ -835,9 +1146,10 @@ function vConfig() {
       <button class="btn sec sm" id="csvEv">Exportar eventos (planilha)</button>
       <button class="btn sec sm" id="bkp">Baixar backup</button>
       <label class="btn sec sm" style="display:inline-block">Restaurar backup<input type="file" id="imp" accept=".json,application/json" hidden></label>
-      <button class="btn sec sm" data-act="seed">Carregar itens comuns</button></div>
+</div>
       <p class="small muted">${NO_APK ? 'No app instalado, exportar copia os dados: cole numa planilha (Google Planilhas/Excel) ou num bloco de notas.' : 'As planilhas abrem no Excel ou Google Planilhas.'}</p></div>`;
   $$('[data-tema]', app).forEach(b => b.onclick = () => { salvarTema(b.dataset.tema); render(); });
+  if ($('#procUpd')) $('#procUpd').onclick = () => checarAtualizacao(true);
   const fr = $('#fr');
   const addRegra = r => { const t = document.createElement('div'); t.innerHTML = regraHtml(P)(r); const el = t.firstElementChild; $('#regras').appendChild(el); el.querySelector('.rm').onclick = () => el.remove(); };
   $$('#regras .rm').forEach(b => b.onclick = () => b.closest('.rg').remove());
@@ -850,6 +1162,7 @@ function vConfig() {
     orc = null; toast('Regras salvas');
   };
   if ($('#sair')) $('#sair').onclick = () => SupaStore.sair();
+  if ($('#minhaConta')) $('#minhaConta').onclick = () => abrirStatus();
   const stamp = hoje();
   $('#csvC').onclick = () => {
     const L = [['Data', 'Local', 'Item', 'Categoria', 'Quantidade', 'Unidade', 'Valor unitário', 'Subtotal', 'Registrado por'].join(';')];
@@ -862,11 +1175,11 @@ function vConfig() {
     baixar('estoque-' + stamp + '.csv', '\uFEFF' + L.join('\n'), 'text/csv');
   };
   $('#csvEv').onclick = () => {
-    const L = [['Data', 'Evento', 'Cliente', 'Convidados', 'Horas', 'Situação', 'Valor cobrado', 'Custo itens', 'Outros custos', 'Lucro'].join(';')];
-    [...state.eventos].sort((a, b) => (a.data || '').localeCompare(b.data || '')).forEach(e => L.push([fmtD(e.data), csvS(e.nome), csvS(e.cliente), e.convidados || 0, csvN(e.horas || 0), (STATUS[e.status] || STATUS.orcamento)[0], csvN(e.preco || 0), csvN(custoItens(e)), csvN(e.outrosCustos || 0), csvN(lucroEvento(e))].join(';')));
+    const L = [['Data', 'Evento', 'Cliente', 'Convidados', 'Horas', 'Situação', 'Valor cobrado', 'Custo itens', 'Gastos anotados', 'Outros custos', 'Lucro'].join(';')];
+    [...state.eventos].sort((a, b) => (a.data || '').localeCompare(b.data || '')).forEach(e => L.push([fmtD(e.data), csvS(e.nome), csvS(e.cliente), e.convidados || 0, csvN(e.horas || 0), (STATUS[e.status] || STATUS.orcamento)[0], csvN(e.preco || 0), csvN(custoItens(e)), csvN(somaGastos(e.id)), csvN(e.outrosCustos || 0), csvN(lucroEvento(e))].join(';')));
     baixar('eventos-' + stamp + '.csv', '\uFEFF' + L.join('\n'), 'text/csv');
   };
-  $('#bkp').onclick = () => baixar('backup-open-bar-' + stamp + '.json', JSON.stringify({ versao: 1, produtos: state.produtos, compras: state.compras, eventos: state.eventos, config: state.config }, null, 1), 'application/json');
+  $('#bkp').onclick = () => baixar('backup-open-bar-' + stamp + '.json', JSON.stringify({ versao: 2, produtos: state.produtos, compras: state.compras, eventos: state.eventos, gastos: state.gastos, config: state.config }, null, 1), 'application/json');
   $('#imp').onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
     try {
@@ -888,26 +1201,38 @@ function bindCommon() {
   $$('[data-act]', app).forEach(b => b.onclick = e => {
     e.preventDefault();
     const a = b.dataset.act;
-    if (a === 'seed') carregarComuns();
-    else if (a === 'novoProd') formProduto(null);
+    if (a === 'novoProd') formProduto(null);
+    else if (a === 'gastoRapido') gastoRapido();
+    else if (a === 'atualizar') baixarAtualizacao();
     else if (a === 'novaCompra') formCompra(null);
     else if (a === 'novoEvento') formEvento(null);
     else if (a === 'install' && installEvt) { installEvt.prompt(); installEvt.userChoice.finally(() => { installEvt = null; render(); }); }
   });
   $$('[data-ev]', app).forEach(r => r.onclick = () => formEvento(state.eventos.find(e => e.id === r.dataset.ev)));
 }
-$('#btnConfig').onclick = () => { location.hash = tab === 'config' ? '#inicio' : '#config'; };
+$('#btnConfig').onclick = () => navTo(tab === 'config' ? 'inicio' : 'config');
+$('#chipUser').onclick = () => abrirStatus();
 
 // ---------------------------------------------------------------- início
-$('#titulo').textContent = window.APP_NOME || 'Gestão Open Bar';
-document.title = window.APP_NOME || 'Gestão Open Bar';
+$('#titulo').textContent = window.APP_NOME || 'Gestão WMix';
+document.title = window.APP_NOME || 'Gestão WMix';
 if (!NO_APK && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { });
-route();
+// histórico inicial: Início embaixo, a aba aberta por cima (o voltar leva ao Início)
+(function () {
+  const h = (location.hash || '#inicio').slice(1);
+  history.replaceState({ nivel: 0 }, '', '#inicio');
+  tab = 'inicio';
+  if (TABS.includes(h) && h !== 'inicio') { history.pushState({ nivel: 1 }, '', '#' + h); tab = h; }
+})();
+render();
 if (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url) {
-  state.mode = 'cloud'; store = SupaStore; updSync();
+  state.mode = 'cloud'; store = SupaStore; state.ready = false; updSync();
   app.innerHTML = '<div class="empty">Conectando…</div>';
   SupaStore.init().catch(e => { app.innerHTML = `<div class="card"><b>Não foi possível conectar.</b><p class="small">${esc(e.message)}</p><p class="small muted">Verifique a internet e abra o app de novo.</p></div>`; });
 } else LocalStore.init();
+
+setTimeout(() => checarAtualizacao(false), 2500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checarAtualizacao(false); });
 
 window.__app = { state, calcOrcamento }; // usado nos testes
 })();

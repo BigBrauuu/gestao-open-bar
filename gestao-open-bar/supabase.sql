@@ -1,33 +1,67 @@
--- Gestao Open Bar: estrutura do banco no Supabase
+-- Gestao Open Bar: estrutura do banco no Supabase (versao 2)
 -- Cole tudo em: Supabase > SQL Editor > New query > Run
 -- Pode rodar mais de uma vez sem problema. Nao apaga nenhum dado.
 
+-- =====================================================================
+-- CODIGO DA EQUIPE: troque OPENBAR2026 pelo codigo que voce quiser.
+-- Quem criar conta no app precisa digitar esse codigo.
+-- =====================================================================
+create schema if not exists privado;
+revoke all on schema privado from public, anon, authenticated;
+create table if not exists privado.equipe (id int primary key default 1 check (id = 1), codigo text not null);
+insert into privado.equipe (id, codigo) values (1, 'OPENBAR2026')
+on conflict (id) do update set codigo = excluded.codigo;
+
+-- Tabelas (cada registro guarda os dados do app em formato JSON)
 create table if not exists public.produtos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.compras (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.eventos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.gastos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.config (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 
--- Seguranca: so quem fez login no app le e grava
+-- Diz se quem esta logado digitou o codigo certo da equipe
+create or replace function public.sou_membro()
+returns boolean language sql stable security definer set search_path = '' as $$
+select coalesce(
+upper(trim(auth.jwt() -> 'user_metadata' ->> 'codigo')) = (select upper(trim(e.codigo)) from privado.equipe e where e.id = 1),
+false)
+$$;
+revoke all on function public.sou_membro() from public, anon;
+grant execute on function public.sou_membro() to authenticated;
+
+-- Seguranca: so quem fez login E tem o codigo da equipe le e grava
 alter table public.produtos enable row level security;
 alter table public.compras enable row level security;
 alter table public.eventos enable row level security;
+alter table public.gastos enable row level security;
 alter table public.config enable row level security;
 
 drop policy if exists equipe on public.produtos;
 drop policy if exists equipe on public.compras;
 drop policy if exists equipe on public.eventos;
+drop policy if exists equipe on public.gastos;
 drop policy if exists equipe on public.config;
-create policy equipe on public.produtos for all to authenticated using (true) with check (true);
-create policy equipe on public.compras for all to authenticated using (true) with check (true);
-create policy equipe on public.eventos for all to authenticated using (true) with check (true);
-create policy equipe on public.config for all to authenticated using (true) with check (true);
+create policy equipe on public.produtos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.compras for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.eventos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.gastos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.config for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+
+-- Permissoes das tabelas para quem fez login
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.produtos to authenticated;
+grant select, insert, update, delete on public.compras to authenticated;
+grant select, insert, update, delete on public.eventos to authenticated;
+grant select, insert, update, delete on public.gastos to authenticated;
+grant select, insert, update, delete on public.config to authenticated;
+revoke all on public.produtos, public.compras, public.eventos, public.gastos, public.config from anon;
 
 -- Grava ou atualiza so os campos enviados
 create or replace function public.mesclar(p_tabela text, p_id text, p_patch jsonb)
 returns jsonb language plpgsql security invoker set search_path = public as $$
 declare r jsonb;
 begin
-if p_tabela not in ('produtos', 'compras', 'eventos', 'config') then
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'config') then
 raise exception 'tabela invalida: %', p_tabela;
 end if;
 execute format('insert into %I as t (id, data) values ($1, $2) on conflict (id) do update set data = t.data || excluded.data, atualizado_em = now() returning data', p_tabela)
@@ -40,7 +74,7 @@ create or replace function public.ajustar_campo(p_tabela text, p_id text, p_camp
 returns jsonb language plpgsql security invoker set search_path = public as $$
 declare r jsonb;
 begin
-if p_tabela not in ('produtos', 'compras', 'eventos') then
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos') then
 raise exception 'tabela invalida: %', p_tabela;
 end if;
 if p_campo !~ '^[A-Za-z_]+$' then
@@ -60,7 +94,7 @@ grant execute on function public.ajustar_campo(text, text, text, numeric) to aut
 do $$
 declare t text;
 begin
-foreach t in array array['produtos', 'compras', 'eventos', 'config'] loop
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'config'] loop
 if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
 execute format('alter publication supabase_realtime add table public.%I', t);
 end if;

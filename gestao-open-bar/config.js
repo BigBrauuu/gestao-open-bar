@@ -24,4 +24,10 @@ window.SUPABASE_CONFIG = {
 };
 
 // Nome que aparece no topo do app
-window.APP_NOME = "Gestão Open Bar";
+window.APP_NOME = "Gestão WMix";
+
+// Onde o app procura atualizações (repositório do GitHub com os APKs em Releases)
+window.ATUALIZACAO_REPO = "BigBrauuu/gestao-open-bar";
+
+// Contato que aparece quando a sincronização dá problema (ex.: "Bryan – (27) 99999-9999")
+window.SUPORTE_CONTATO = "";

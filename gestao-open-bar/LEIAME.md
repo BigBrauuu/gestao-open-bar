@@ -1,4 +1,4 @@
-# Gestão Open Bar: guia de instalação
+# Gestão WMix: guia de instalação
 
 App para controlar **estoque, compras, eventos e orçamentos de open bar**.
 Funciona no celular Android (instalado com ícone, como um app normal) e no PC, e todos veem os mesmos dados.
@@ -37,10 +37,11 @@ Para testar no PC, abra a pasta e dê dois cliques em `index.html`.
 
 Com isso, o celular do seu pai, o da sua madrasta, outras pessoas e o PC passam a ver e editar os mesmos dados, em tempo real. Também funciona sem internet: as alterações ficam guardadas no aparelho e são enviadas quando a conexão volta.
 
-1. No seu projeto em **https://supabase.com/dashboard**, abra **SQL Editor → New query**, cole todo o conteúdo do arquivo **`supabase.sql`** (está nesta pasta) e clique em **Run**. Isso cria as tabelas, as regras de segurança e liga a atualização em tempo real. Pode rodar de novo sem problema.
-2. Vá em **Authentication → Users → Add user → Create new user** e crie um login (e-mail e senha) para cada pessoa: seu pai, sua madrasta etc. **Marque "Auto Confirm User"**; sem isso o login não funciona até a pessoa confirmar o e-mail.
-   (Com um login por pessoa, o app registra quem lançou cada compra.)
-3. (Recomendado) Em **Authentication → Sign In / Providers → Email**, desative **"Allow new users to sign up"**, para ninguém de fora criar conta.
+1. Abra o arquivo **`supabase.sql`** no Bloco de Notas e, na linha do **código da equipe**, troque `OPENBAR2026` pelo código que você quiser. Depois, no Supabase, vá em **SQL Editor → New query**, cole o arquivo inteiro e clique em **Run**. Isso cria as tabelas e as regras de segurança, e liga a atualização em tempo real. Pode rodar de novo sem problema.
+2. Em **Authentication → Sign In / Providers → Email**:
+   - deixe **"Allow new users to sign up"** ligado: cada pessoa cria a própria conta no app;
+   - desligue **"Confirm email"**, para a pessoa já entrar sem precisar abrir um link no e-mail.
+3. Passe o **código da equipe** só para quem pode usar o app. Sem o código, a pessoa até cria a conta, mas não vê nenhum dado.
 4. Vá em **Project Settings → API** (ou **Data API**) e copie:
    - **Project URL** (ex.: `https://abcdefghijkl.supabase.co`)
    - a chave **`anon` `public`** (um texto longo que começa com `eyJ`); se o painel mostrar "publishable key" (`sb_publishable_...`), ela serve também
@@ -81,9 +82,9 @@ Para instalar no Android, o app precisa estar num endereço `https://`. Duas op�
 
 ## Passo 4: Instalar no celular e no PC
 
-**Android:** abra o link no **Chrome**, toque no menu **⋮ → Instalar app** (ou "Adicionar à tela inicial"). O ícone aparece junto com os outros apps e abre em tela cheia, sem barra do navegador. Faça o login com o e-mail e a senha criados no passo 2.2.
+**Android:** abra o link no **Chrome**, toque no menu **⋮ → Instalar app** (ou "Adicionar à tela inicial"). O ícone aparece junto com os outros apps e abre em tela cheia, sem barra do navegador. Toque em **Criar conta**, preencha nome, e-mail, senha e o código da equipe.
 
-**PC (Windows):** abra o link no Chrome ou Edge e clique no ícone de instalar na barra de endereço (ou menu → *Instalar Gestão Open Bar*).
+**PC (Windows):** abra o link no Chrome ou Edge e clique no ícone de instalar na barra de endereço (ou menu → *Instalar Gestão WMix*).
 
 ---
 
@@ -94,9 +95,9 @@ O próprio GitHub monta o APK, de graça. A receita está em `.github/workflows/
 1. Envie **todos** os arquivos para o repositório, **inclusive as pastas `.github`, `android-config` e `icons`**.
    Se a pasta `.github` não subir arrastando, use **Add file → Create new file**, digite o nome `.github/workflows/gerar-apk.yml` e cole o conteúdo desse arquivo.
 2. Abra a aba **Actions** do repositório. O processo **"Gerar APK"** começa sozinho e leva de 5 a 8 minutos. Se não começar, clique em **Gerar APK → Run workflow**.
-3. Quando ficar ✅ verde, vá na página inicial do repositório, clique em **Releases** (coluna da direita) e baixe o **GestaoOpenBar.apk**.
+3. Quando ficar ✅ verde, vá na página inicial do repositório, clique em **Releases** (coluna da direita) e baixe o **GestaoWMix.apk**.
 
-**Instalar no celular:** abra o link de Releases no celular, baixe o `GestaoOpenBar.apk` e toque nele. O Android vai pedir para **permitir instalar apps desta fonte** (Chrome ou Arquivos): permita e toque em **Instalar**. O Play Protect pode avisar que o app é desconhecido; toque em **Mais detalhes → Instalar mesmo assim**.
+**Instalar no celular:** abra o link de Releases no celular, baixe o `GestaoWMix.apk` e toque nele. O Android vai pedir para **permitir instalar apps desta fonte** (Chrome ou Arquivos): permita e toque em **Instalar**. O Play Protect pode avisar que o app é desconhecido; toque em **Mais detalhes → Instalar mesmo assim**.
 
 **Atualizações:** a cada alteração enviada ao repositório, sai um APK novo em Releases. É só baixar e instalar por cima: o login e os dados continuam.
 
