@@ -1367,7 +1367,10 @@ async function checarAtualizacao(manual) {
     const v = parseInt(String(j.tag_name || '').replace(/\D/g, ''), 10) || 0;
     const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name || ''));
     if (apk && v > VERSAO) {
-      atualizacao = { versao: v, url: apk.browser_download_url, notas: String(j.body || '').trim().slice(0, 600) };
+      // texto técnico de envio (ex.: "Add files via upload") não serve para quem usa o app
+      let notas = String(j.body || '').trim();
+      if (!notas || /^(add|update|create|delete|upload)\b.*(file|upload|\.js|\.yml|\.html|\.sql)/i.test(notas) || /^[\w./-]+\.(js|yml|html|sql|md)$/i.test(notas)) notas = 'Melhorias e correções.';
+      atualizacao = { versao: v, url: apk.browser_download_url, notas: notas.replace(/^#+\s*/gm, '').slice(0, 900) };
       try { localStorage.setItem('gestao_upd', JSON.stringify(atualizacao)); } catch (e) { }
       if (tab === 'inicio' || tab === 'config') emit();
       if (manual || Date.now() - ultimoAviso > 4 * 3600e3) avisoAtualizacao();
