@@ -1,6 +1,6 @@
-# Gera o APK do app (Android) automaticamente.
+# Gera o app para Android (APK) e para Windows (instalador .exe) automaticamente.
 # Roda sozinho a cada alteracao enviada ao repositorio, ou manualmente em Actions > Gerar APK > Run workflow.
-# O APK fica disponivel em: Releases (pagina do repositorio) > arquivo GestaoWMix.apk
+# Os arquivos ficam em: Releases (pagina do repositorio) > GestaoWMix.apk e GestaoWMix-Setup.exe
 
 name: Gerar APK
 
@@ -13,6 +13,7 @@ permissions:
   contents: write
 
 jobs:
+  # ------------------------------------------------------------------ ANDROID
   apk:
     runs-on: ubuntu-latest
     steps:
@@ -22,7 +23,7 @@ jobs:
       - name: Encontrar a pasta do app
         run: |
           echo "Arquivos no repositorio:"; find "$GITHUB_WORKSPACE" -maxdepth 3 -not -path '*/.git*' | head -n 40
-          if [ -f index.html ]; then APP="$GITHUB_WORKSPACE"; else APP="$(dirname "$(find "$GITHUB_WORKSPACE" -name index.html -not -path '*/node_modules/*' | head -n 1)")"; fi
+          if [ -f index.html ]; then APP="$GITHUB_WORKSPACE"; else APP="$(dirname "$(find "$GITHUB_WORKSPACE" -name index.html -not -path '*/node_modules/*' -not -path '*/desktop/*' | head -n 1)")"; fi
           if [ ! -f "$APP/app.js" ]; then echo "Nao encontrei index.html e app.js no repositorio"; exit 1; fi
           echo "Pasta do app: $APP"
           echo "APP=$APP" >> "$GITHUB_ENV"
@@ -114,17 +115,94 @@ jobs:
           AS="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
           if [ -n "$AS" ]; then "$AS" verify --print-certs "$GITHUB_WORKSPACE/GestaoWMix.apk" | grep -i sha-256 || true; fi
 
-      - name: Preparar o texto do que mudou
-        run: |
-          # O texto do aviso de atualizacao vem do arquivo NOVIDADES.md (escrito para quem usa o app).
-          if [ -f "$APP/NOVIDADES.md" ]; then cp "$APP/NOVIDADES.md" "$GITHUB_WORKSPACE/notas.md"; else echo "Melhorias e correcoes." > "$GITHUB_WORKSPACE/notas.md"; fi
-          cat "$GITHUB_WORKSPACE/notas.md"
-
-      - name: Guardar o APK (Actions)
+      - name: Guardar o APK
         uses: actions/upload-artifact@v4
         with:
           name: GestaoWMix-apk
           path: GestaoWMix.apk
+
+  # ------------------------------------------------------------------ WINDOWS
+  exe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v5
+
+      - name: Encontrar a pasta do app
+        run: |
+          W="$(pwd)"
+          if [ -f index.html ]; then APP="$W"; else APP="$(dirname "$(find "$W" -name index.html -not -path '*/node_modules/*' -not -path '*/desktop/*' | head -n 1)")"; fi
+          if [ ! -f "$APP/app.js" ]; then echo "Nao encontrei index.html e app.js no repositorio"; exit 1; fi
+          if [ ! -f "$APP/desktop/main.js" ]; then echo "ERRO: falta a pasta desktop (main.js, preload.js, package.json) dentro da pasta do app"; exit 1; fi
+          echo "Pasta do app: $APP"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          echo "WS=$W" >> "$GITHUB_ENV"
+
+      - name: Instalar Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Montar o programa (Electron)
+        run: |
+          D="$(cygpath -u "$RUNNER_TEMP")/desk"
+          mkdir -p "$D/www/vendor"
+          cp "$APP/desktop/main.js" "$APP/desktop/preload.js" "$APP/desktop/package.json" "$D/"
+          cp "$APP/index.html" "$APP/app.js" "$APP/config.js" "$APP/manifest.json" "$APP/sw.js" "$D/www/"
+          cp -r "$APP/icons" "$D/www/"
+          cp "$APP/icons/icon-512.png" "$D/icon.png"
+          NOV="$APP/NOVIDADES.md"; [ -f "$NOV" ] || NOV=/dev/null
+          node -e 'const fs=require("fs"); const t=fs.readFileSync(process.argv[2],"utf8"); fs.writeFileSync(process.argv[1], "window.APP_VERSAO = " + process.argv[3] + ";\nwindow.APP_NOVIDADES = " + JSON.stringify(t) + ";\n");' "$D/www/versao.js" "$NOV" "${{ github.run_number }}"
+          cd "$D"
+          npm pkg set version="1.0.${{ github.run_number }}"
+          npm install --no-audit --no-fund
+          npm install --no-audit --no-fund --no-save @supabase/supabase-js@2.112.3
+          cp node_modules/@supabase/supabase-js/dist/umd/supabase.js www/vendor/supabase.js
+          echo "D=$D" >> "$GITHUB_ENV"
+
+      - name: Gerar o instalador .exe
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          cd "$D"
+          npx electron-builder --win nsis --x64 --publish never
+          ls dist
+          cp dist/GestaoWMix-Setup.exe "$WS/GestaoWMix-Setup.exe"
+
+      - name: Guardar o .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: GestaoWMix-exe
+          path: GestaoWMix-Setup.exe
+
+  # ------------------------------------------------------------------ PUBLICAR
+  publicar:
+    needs: [apk, exe]
+    if: always() && needs.apk.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v5
+
+      - name: Preparar o texto do que mudou
+        run: |
+          # O texto do aviso de atualizacao vem do arquivo NOVIDADES.md (escrito para quem usa o app).
+          N="$(find . -name NOVIDADES.md -not -path './.git/*' | head -n 1)"
+          if [ -n "$N" ]; then cp "$N" notas.md; else echo "Melhorias e correcoes." > notas.md; fi
+          cat notas.md
+
+      - name: Juntar os arquivos
+        uses: actions/download-artifact@v4
+        with:
+          pattern: GestaoWMix-*
+          merge-multiple: true
+          path: saida
+
+      - name: Conferir
+        run: ls -la saida
 
       - name: Publicar em Releases
         uses: softprops/action-gh-release@v2
@@ -132,5 +210,5 @@ jobs:
           tag_name: v${{ github.run_number }}
           name: Gestao WMix v${{ github.run_number }}
           body_path: notas.md
-          files: GestaoWMix.apk
+          files: saida/*
           make_latest: true
