@@ -1,8 +1,7 @@
 // Gestão WMix para Windows: abre o app (pasta www) numa janela própria.
-const { app, BrowserWindow, shell, protocol, net, Menu, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, shell, protocol, Menu, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { pathToFileURL } = require('url');
 
 // "app://" funciona como um site de verdade (guarda login e dados entre aberturas)
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
@@ -49,6 +48,7 @@ function abrirJanela() {
     else if (inp.control && (inp.key === '-' || inp.code === 'NumpadSubtract')) { e.preventDefault(); mudarZoom(-1); }
     else if (inp.control && (inp.key === '0' || inp.code === 'Numpad0')) { e.preventDefault(); mudarZoom(0); }
     else if (inp.key === 'F5') { e.preventDefault(); win.webContents.reload(); }
+    else if (inp.key === 'F12' || (inp.control && inp.shift && inp.key.toLowerCase() === 'i')) { e.preventDefault(); win.webContents.toggleDevTools(); }
   });
 }
 
@@ -81,12 +81,19 @@ ipcMain.handle('backup', (e, json) => {
 ipcMain.handle('abrirPastaBackup', () => { const dir = PASTA_BACKUP(); fs.mkdirSync(dir, { recursive: true }); return shell.openPath(dir); });
 
 app.whenReady().then(() => {
+  // entrega os arquivos do app direto do disco, com o tipo certo (não depende do Windows)
+  const TIPOS = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
   protocol.handle('app', (req) => {
-    let p = decodeURIComponent(new URL(req.url).pathname);
-    if (!p || p === '/') p = '/index.html';
-    const arquivo = path.normalize(path.join(WWW, p));
-    if (!arquivo.startsWith(WWW)) return new Response('Proibido', { status: 403 });
-    return net.fetch(pathToFileURL(arquivo).toString());
+    try {
+      let p = decodeURIComponent(new URL(req.url).pathname);
+      if (!p || p === '/') p = '/index.html';
+      const arquivo = path.normalize(path.join(WWW, p));
+      if (!arquivo.startsWith(WWW)) return new Response('Proibido', { status: 403 });
+      const dados = fs.readFileSync(arquivo);
+      return new Response(dados, { status: 200, headers: { 'content-type': TIPOS[path.extname(arquivo).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-cache' } });
+    } catch (e) {
+      return new Response('Arquivo não encontrado', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    }
   });
   abrirJanela();
 });
