@@ -114,6 +114,7 @@ const tecnico = e => { try { return String((e && (e.message || e.error_descripti
 
 // registros antigos ou incompletos não podem travar as telas
 function normaliza(c, o) {
+  if (c !== 'config' && (!o || typeof o !== 'object' || !Object.keys(o).length)) return null;   // registro vazio (linhas antigas do banco): ignora
   if (c === 'compras') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], total: Number(o.total) || 0, data: typeof o.data === 'string' ? o.data : '' };
   if (c === 'eventos') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], data: typeof o.data === 'string' ? o.data : '' };
   if (c === 'produtos') return o.nome ? { ...o, categoria: o.categoria === 'bebida' ? 'bebida' : 'componente', unidade: o.unidade || 'un' } : null;
