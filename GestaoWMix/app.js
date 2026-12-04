@@ -551,6 +551,7 @@ function render() {
   if (state.mode === 'cloud' && state.user && state.acesso && state.acesso !== 'ok') return renderAcesso();
   if (!state.ready) { app.innerHTML = '<div class="empty">Carregando…</div>'; return; }
   ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios })[tab]();
+  if (!novidadesChecadas && !stack.length) setTimeout(mostrarNovidades, 600);
 }
 
 // ---------------------------------------------------------------- status da sincronização (toque no nome)
@@ -1388,7 +1389,7 @@ function baixarAtualizacao() {
   setTimeout(() => { location.href = atualizacao.url; }, 400);
 }
 function avisoAtualizacao() {
-  if (!atualizacao || stack.some(s => s.atualizacao)) return;
+  if (!atualizacao || stack.some(s => s.atualizacao || s.novidades)) return;
   ultimoAviso = Date.now();
   const sh = openSheet('🚀 Atualização disponível', `
     <div class="upd"><div class="vv"><span>v${VERSAO || '?'}</span>→<b>v${atualizacao.versao}</b></div>
@@ -1401,6 +1402,22 @@ function avisoAtualizacao() {
     $('#updDepois', el).onclick = () => s2.close();
   });
   sh.atualizacao = true;
+}
+// Depois de atualizar: mostra UMA vez o que mudou nesta versão (texto do NOVIDADES.md, que vem dentro do APK)
+let novidadesChecadas = false;
+function mostrarNovidades() {
+  if (novidadesChecadas) return; novidadesChecadas = true;
+  const txt = String(window.APP_NOVIDADES || '').trim();
+  if (!VERSAO || !txt) return;
+  let visto = 0; try { visto = +localStorage.getItem('gestao_novidades_vistas') || 0; } catch (e) { }
+  if (visto >= VERSAO) return;
+  try { localStorage.setItem('gestao_novidades_vistas', String(VERSAO)); } catch (e) { }
+  const itens = txt.split(/\n+/).map(l => l.replace(/^\s*([•\-*]|#+)\s*/, '').trim()).filter(Boolean);
+  const sh = openSheet('🎉 Novidades da versão ' + VERSAO, `
+    <p class="muted" style="margin-top:-4px">O app foi atualizado. Veja o que mudou:</p>
+    <ul class="novid">${itens.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+    <button class="btn big" id="novOk">Entendi</button>`, (el, s2) => { $('#novOk', el).onclick = () => s2.close(); });
+  sh.novidades = true;
 }
 function bannerAtualizacao() {
   return atualizacao ? `<div class="card updbar"><span>🚀</span><div style="flex:1"><b>Atualização disponível (v${atualizacao.versao})</b><div class="small muted">Atualize quando puder.</div></div><button class="btn acc sm" data-act="atualizar">Atualizar</button></div>` : '';
