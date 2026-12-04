@@ -363,6 +363,13 @@ table.hist td:last-child,table.hist th:last-child{text-align:left;white-space:no
   <a href="#eventos" data-tab="eventos"><span class="i">🎉</span>Eventos</a>
   <a href="#orcamento" data-tab="orcamento"><span class="i">🧮</span>Orçamento</a>
 </nav>
+<script>
+/* Se o app não conseguir abrir, mostra o motivo na tela (em vez de ficar tudo vazio) */
+(function(){function mostra(m){try{if(window.__appOk)return;var b=document.getElementById('erroFatal');if(!b){b=document.createElement('div');b.id='erroFatal';b.style.cssText='position:fixed;left:50%;top:90px;transform:translateX(-50%);max-width:560px;width:calc(100% - 32px);background:#2a1215;border:1px solid #ef4444;color:#fff;border-radius:12px;padding:16px 18px;z-index:9999;font:14px system-ui,sans-serif';b.innerHTML='<b>O app não conseguiu abrir.</b><div style="margin:6px 0 8px;opacity:.85">Tire um print desta tela e contate o Bryan.</div><code style="display:block;white-space:pre-wrap;font-size:12px;opacity:.8"></code>';(document.body||document.documentElement).appendChild(b);}b.querySelector('code').textContent+=m+'\n';}catch(e){}}
+window.addEventListener('error',function(e){var t=e.target;if(t&&t.tagName==='SCRIPT'){mostra('Não carregou: '+(t.src||'').split('/').pop());return;}mostra((e.message||'erro')+' ('+String(e.filename||'').split('/').pop()+':'+(e.lineno||0)+')');},true);
+window.addEventListener('unhandledrejection',function(e){var r=e.reason;mostra('Promessa: '+((r&&r.message)||r));});
+setTimeout(function(){if(!window.__appOk&&!document.getElementById('erroFatal'))mostra('O app não iniciou em 8 segundos.');},8000);})();
+</script>
 <script src="versao.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
