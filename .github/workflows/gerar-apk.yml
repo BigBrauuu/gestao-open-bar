@@ -79,16 +79,38 @@ jobs:
           if [ -f "$APP/android-config/splash.png" ]; then find . -name 'splash.png' -exec cp "$APP/android-config/splash.png" {} \; ; fi
           if [ -f values/ic_launcher_background.xml ]; then sed -i 's/#FFFFFF/#1F2A44/I' values/ic_launcher_background.xml; fi
 
-      - name: Gerar o APK
+      - name: Gerar o APK (sempre com a mesma assinatura)
         run: |
-          mkdir -p ~/.android
-          if [ -f "$APP/android-config/debug.keystore" ]; then cp "$APP/android-config/debug.keystore" ~/.android/debug.keystore; fi
+          # A assinatura precisa ser SEMPRE a mesma, senao o Android recusa a atualizacao
+          # ("o pacote tem um conflito com um pacote existente").
+          export WMIX_KEYSTORE="$APP/android-config/debug.keystore"
+          if [ ! -f "$WMIX_KEYSTORE" ]; then echo "ERRO: falta android-config/debug.keystore no repositorio"; exit 1; fi
           cd "$B/android"
           sed -i -E 's/versionCode [0-9]+/versionCode ${{ github.run_number }}/; s/versionName "[^"]*"/versionName "${{ github.run_number }}"/' app/build.gradle
+          cat >> app/build.gradle <<'EOF'
+
+          android {
+              signingConfigs {
+                  wmix {
+                      storeFile file(System.getenv("WMIX_KEYSTORE"))
+                      storePassword "android"
+                      keyAlias "androiddebugkey"
+                      keyPassword "android"
+                  }
+              }
+              buildTypes {
+                  debug { signingConfig signingConfigs.wmix }
+                  release { signingConfig signingConfigs.wmix }
+              }
+          }
+          EOF
           grep -E 'versionCode|versionName' app/build.gradle
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/GestaoWMix.apk"
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/GestaoWMix.apk"
+          echo "Assinatura do APK (deve ser sempre igual):"
+          AS="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$AS" ]; then "$AS" verify --print-certs "$GITHUB_WORKSPACE/GestaoWMix.apk" | grep -i sha-256 || true; fi
 
       - name: Guardar o APK (Actions)
         uses: actions/upload-artifact@v4
