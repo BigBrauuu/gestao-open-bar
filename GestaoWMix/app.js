@@ -35,10 +35,12 @@ function toast(msg) {
 }
 
 // ---------------------------------------------------------------- estado
-const COLS = ['produtos', 'compras', 'eventos', 'gastos'];
+const COLS = ['produtos', 'compras', 'eventos', 'gastos', 'historico'];
 const DEFAULT_CONFIG = { dosesPrimeiraHora: 2, dosesHoraSeguinte: 1, percBebem: 80, mlDose: 50, margem: 100, mix: [], componentes: [] };
-const state = { produtos: [], compras: [], eventos: [], gastos: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine, syncErro: '', acesso: null };
+const state = { produtos: [], compras: [], eventos: [], gastos: [], historico: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine, syncErro: '', acesso: null };
 const prod = id => state.produtos.find(p => p.id === id);
+// Interface de computador (programa do Windows ou tela larga)
+const ehPC = () => document.body.classList.contains('pc');
 const byNome = (a, b) => (a.nome || '').localeCompare(b.nome || '');
 function nomeUsuario(u) {
   u = u || state.user; if (!u) return '';
@@ -116,7 +118,7 @@ function normaliza(c, o) {
   if (c === 'produtos') return o.nome ? { ...o, categoria: o.categoria === 'bebida' ? 'bebida' : 'componente', unidade: o.unidade || 'un' } : null;
   return o;
 }
-const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, config: {} });
+const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, historico: {}, config: {} });
 const SupaStore = {
   sb: null, server: vazioSrv(), outbox: [], muted: false, flushing: false, started: false, chan: null, retryT: null, recT: null,
   K_OUT: 'gestao_open_bar_fila', K_CACHE: 'gestao_open_bar_cache',
@@ -297,6 +299,7 @@ const SupaStore = {
           const ids = new Set();
           for (let from = 0; ; from += 1000) {
             const { data, error } = await this.sb.from(t).select('id').range(from, from + 999);
+            if (error && t === 'historico') break;
             if (error) throw error;
             data.forEach(r => ids.add(r.id));
             if (data.length < 1000) break;
@@ -308,6 +311,7 @@ const SupaStore = {
           let q = this.sb.from(t).select('id,data,atualizado_em');
           if (desde) q = q.gte('atualizado_em', desde);
           const { data, error } = await q.range(from, from + 999);
+          if (error && t === 'historico' && /PGRST205|42P01|does not exist|schema cache/i.test((error.message || '') + ' ' + (error.code || ''))) break;   // banco sem histórico ainda
           if (error) throw error;
           data.forEach(r => { tab[r.id] = { ...(r.data || {}), id: r.id }; if ((r.atualizado_em || '') > maior) maior = r.atualizado_em; });
           if (data.length < 1000) break;
@@ -357,7 +361,7 @@ const SupaStore = {
         if (res.error) {
           // só descarta erros de dado inválido; o resto fica na fila e tenta de novo
           const code = String(res.error.code || '');
-          const descartar = /^2[23]/.test(code) || code === 'P0001';
+          const descartar = /^2[23]/.test(code) || code === 'P0001' || (op.t === 'historico' && /PGRST205|42P01|tabela invalida|does not exist/i.test(code + ' ' + (res.error.message || '')));
           this.marcarRede(false, res.error);
           if (!descartar) { clearTimeout(this.retryT); if (!document.hidden) this.retryT = setTimeout(() => this.flush(), 8000); break; }
           toast('Um lançamento não pôde ser salvo: ' + traduz(res.error)); this.outbox.shift();
@@ -398,7 +402,7 @@ const SupaStore = {
 };
 let store = LocalStore;
 // ---------------------------------------------------------------- regras de negócio
-function salvarCompra(old, nova) {
+function salvarCompra(old, nova, semHistorico) {
   // calcula tudo antes de gravar (estoque e custo médio)
   const oldQ = {}; (old?.itens || []).forEach(it => oldQ[it.produtoId] = (oldQ[it.produtoId] || 0) + it.qtd);
   const est = {}, cm = {}, ult = {};
@@ -415,12 +419,14 @@ function salvarCompra(old, nova) {
     nova.itens.forEach(it => { if (prod(it.produtoId)) store.inc('produtos', it.produtoId, 'estoque', it.qtd); });
     Object.keys(cm).forEach(id => store.update('produtos', id, { custoMedio: r3(cm[id]), ultimoPreco: r3(ult[id]), ultimoLocal: nova.local || '' }));
     if (old) store.update('compras', old.id, nova); else store.add('compras', nova);
+    if (!semHistorico) registrar(old ? 'Editou compra' : 'Registrou compra', `${nova.local || 'Sem local'} · ${brl(nova.total)} · ${nova.itens.map(i => fmtN(i.qtd) + ' ' + i.nome).join(', ')}`);
   });
 }
 function excluirCompra(c) {
   store.batch(() => {
     c.itens.forEach(it => { if (prod(it.produtoId)) store.inc('produtos', it.produtoId, 'estoque', -it.qtd); });
     store.remove('compras', c.id);
+    registrar('Excluiu compra', `${c.local || 'Sem local'} · ${fmtD(c.data)} · ${brl(c.total)}`);
   });
 }
 function salvarEvento(old, ev) {
@@ -428,6 +434,8 @@ function salvarEvento(old, ev) {
     if (old && old.baixado) old.itens.forEach(it => { if (prod(it.produtoId)) store.inc('produtos', it.produtoId, 'estoque', it.qtd); });
     if (ev.baixado) ev.itens.forEach(it => { if (prod(it.produtoId)) store.inc('produtos', it.produtoId, 'estoque', -it.qtd); });
     if (old) store.update('eventos', old.id, ev); else store.add('eventos', ev);
+    const acao = old && !old.baixado && ev.baixado ? 'Deu baixa no estoque' : old && old.baixado && !ev.baixado ? 'Desfez baixa no estoque' : old ? 'Editou evento' : 'Criou evento';
+    registrar(acao, `${ev.nome || 'Evento'} · ${fmtD(ev.data)}${ev.preco ? ' · ' + brl(ev.preco) : ''}`);
   });
 }
 function excluirEvento(ev) {
@@ -438,6 +446,7 @@ function excluirEvento(ev) {
       store.remove('gastos', g.id);
     });
     store.remove('eventos', ev.id);
+    registrar('Excluiu evento', `${ev.nome || 'Evento'} · ${fmtD(ev.data)}`);
   });
 }
 const gastosDe = id => state.gastos.filter(g => g.eventoId === id).sort((a, b) => (a.criadoEm || 0) - (b.criadoEm || 0));
@@ -490,8 +499,8 @@ function openSheet(title, html, mount) {
   if (mount) mount(ov, sh);
   return sh;
 }
-let tab = 'inicio', pendingRender = false;
-const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config', 'relatorios'];
+let tab = 'inicio', pendingRender = false, backupChecado = false;
+const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config', 'relatorios', 'precos', 'historico', 'contagem'];
 function navTo(t) {
   if (!TABS.includes(t)) t = 'inicio';
   if (t === tab) { window.scrollTo(0, 0); return; }
@@ -544,15 +553,29 @@ window.addEventListener('offline', () => { if (state.mode === 'cloud') { state.o
 
 function render() {
   pendingRender = false;
-  $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+  $$('#tabs a, #side a[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
   const telaConta = state.mode === 'cloud' && (!state.user || state.acesso !== 'ok');
   document.body.classList.toggle('auth-mode', telaConta && state.ready);
   if (state.mode === 'cloud' && state.ready && !state.user) return renderLogin();
   if (state.mode === 'cloud' && state.user && state.acesso && state.acesso !== 'ok') return renderAcesso();
   if (!state.ready) { app.innerHTML = '<div class="empty">Carregando…</div>'; return; }
-  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios })[tab]();
+  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios, precos: vPrecos, historico: vHistorico, contagem: vContagem })[tab]();
+  if (!backupChecado && state.ready) { backupChecado = true; setTimeout(backupAuto, 4000); }
+  ajustarNumeros();
   if (!novidadesChecadas && !stack.length) setTimeout(mostrarNovidades, 600);
 }
+
+// Números grandes nunca quebram nem são cortados: a fonte diminui até caber
+function ajustarNumeros() {
+  requestAnimationFrame(() => {
+    $$('.kpi .v', app).forEach(el => {
+      el.style.fontSize = '';
+      let tam = parseFloat(getComputedStyle(el).fontSize) || 20;
+      while (el.scrollWidth > el.clientWidth + 1 && tam > 12) { tam -= 1; el.style.fontSize = tam + 'px'; }
+    });
+  });
+}
+window.addEventListener('resize', () => { clearTimeout(window.__ajT); window.__ajT = setTimeout(ajustarNumeros, 120); });
 
 // ---------------------------------------------------------------- status da sincronização (toque no nome)
 function abrirStatus() {
@@ -673,39 +696,40 @@ function vInicio() {
   const nomeP = { mes: 'este mês', '3m': 'últimos 3 meses', ano: 'este ano', tudo: 'todo o período' }[periodo];
   const nome = nomeUsuario();
 
-  app.innerHTML = `
-  ${bannerAtualizacao()}
-  ${installBanner()}
-  ${nome ? `<h2 style="margin-bottom:10px">Olá, ${esc(nome)}!</h2>` : ''}
-  <div class="quick">
+  const sTopo = `${bannerAtualizacao()}${installBanner()}${nome ? `<h2 style="margin-bottom:10px">Olá, ${esc(nome)}!</h2>` : ''}`;
+  const sQuick = `<div class="quick">
     <button class="qa" data-act="gastoRapido"><span>⚡</span>Gasto rápido</button>
     <button class="qa" data-act="novaCompra"><span>🛒</span>Registrar compra</button>
     <button class="qa" data-act="novoEvento"><span>🎉</span>Novo evento</button>
-  </div>
-  ${pend.length ? `<a class="note link" href="#eventos" data-pend="1">⚠️ <b>${pend.length} evento(s)</b> com informações para completar. Toque para ver.</a>` : ''}
-  ${!P.length && !state.compras.length ? `<div class="card"><b>Bem-vindo!</b><p class="small muted">O estoque começa vazio. A forma mais fácil de começar é <b>registrar uma compra</b>: os itens comprados entram no estoque sozinhos. Também dá para cadastrar itens direto na aba Estoque.</p></div>` : ''}
-  <div class="chips">${[['mes', 'Este mês'], ['3m', '3 meses'], ['ano', 'Ano'], ['tudo', 'Tudo']].map(([k, l]) => `<button class="chip ${periodo === k ? 'on' : ''}" data-per="${k}">${l}</button>`).join('')}</div>
+  </div>`;
+  const sPend = pend.length ? `<a class="note link" href="#eventos" data-pend="1">⚠️ <b>${pend.length} evento(s)</b> com informações para completar. ${ehPC() ? 'Clique' : 'Toque'} para ver.</a>` : '';
+  const sBemvindo = !P.length && !state.compras.length ? `<div class="card"><b>Bem-vindo!</b><p class="small muted">O estoque começa vazio. A forma mais fácil de começar é <b>registrar uma compra</b>: os itens comprados entram no estoque sozinhos. Também dá para cadastrar itens direto na aba Estoque.</p></div>` : '';
+  const sKpi = `<div class="chips">${[['mes', 'Este mês'], ['3m', '3 meses'], ['ano', 'Ano'], ['tudo', 'Tudo']].map(([k, l]) => `<button class="chip ${periodo === k ? 'on' : ''}" data-per="${k}">${l}</button>`).join('')}</div>
   <div class="grid">
     <div class="kpi"><div class="l">Gasto em compras</div><div class="v">${brl(gasto)}</div><div class="s">${compras.length} compra(s) · ${nomeP}</div></div>
     <div class="kpi"><div class="l">Valor em estoque</div><div class="v">${brl(valEst())}</div><div class="s">${PE.length} itens em estoque</div></div>
     <div class="kpi"><div class="l">Eventos</div><div class="v">${evs.length}</div><div class="s">${brl(fat)} cobrados</div></div>
     <div class="kpi"><div class="l">Lucro (realizados)</div><div class="v ${lucro < 0 ? 'neg' : ''}">${brl(lucro)}</div><div class="s">${realizados.length} evento(s) realizado(s)</div></div>
-  </div>
-  <h3>Estoque agora</h3>
+  </div>`;
+  const sEstoque = `<h3>Estoque agora</h3>
   <div class="card">
     <div style="display:flex;justify-content:space-between"><span><span class="tag beb">Bebidas</span> ${PE.filter(p => p.categoria === 'bebida').length} itens</span><b class="num">${brl(valEst('bebida'))}</b></div>
     <div style="display:flex;justify-content:space-between;margin-top:8px"><span><span class="tag comp">Componentes</span> ${PE.filter(p => p.categoria === 'componente').length} itens</span><b class="num">${brl(valEst('componente'))}</b></div>
     ${baixos.length ? `<div class="note" style="margin:12px 0 0"><b>⚠️ Acabando:</b> ${baixos.map(p => esc(p.nome) + ' (' + fmtN(p.estoque) + ' ' + esc(p.unidade) + ')').join(', ')}</div>` : ''}
-  </div>
-  <h3>Próximos eventos</h3>
-  <div class="list">${prox.length ? prox.map(rowEvento).join('') : '<div class="empty small">Nenhum evento agendado</div>'}</div>
-  <h3>Para onde foi o dinheiro · ${nomeP}</h3>
+  </div>`;
+  const sProx = `<h3>Próximos eventos</h3>
+  <div class="list">${prox.length ? prox.map(rowEvento).join('') : '<div class="empty small">Nenhum evento agendado</div>'}</div>`;
+  const sGraf = `<h3>Para onde foi o dinheiro · ${nomeP}</h3>
   <div class="card">${barras([['Bebidas (compras)', gCat.bebida], ['Componentes (compras)', gCat.componente], ['Outros gastos anotados', gRap]].filter(x => x[1] > 0))}</div>
   <h3>Gasto por local de compra · ${nomeP}</h3>
-  <div class="card">${barras(Object.entries(gLocal).sort((a, b) => b[1] - a[1]))}</div>
-  <h3>Compras nos últimos 6 meses</h3>
-  <div class="card">${barras(Object.entries(meses).map(([k, v]) => [fmtMes(k), v]).filter((x, i, a) => a.slice(0, i + 1).some(y => y[1] > 0)))}</div>
-  <a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Lucro por evento, o que mais sai, onde mais compra</div></div><span class="chev">›</span></a>`;
+  <div class="card">${barras(Object.entries(gLocal).sort((a, b) => b[1] - a[1]))}</div>`;
+  const s6m = `<h3>Compras nos últimos 6 meses</h3>
+  <div class="card">${barras(Object.entries(meses).map(([k, v]) => [fmtMes(k), v]).filter((x, i, a) => a.slice(0, i + 1).some(y => y[1] > 0)))}</div>`;
+  const sRel = `<a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Lucro por evento, o que mais sai, onde mais compra</div></div><span class="chev">›</span></a>`;
+  app.innerHTML = ehPC()
+    // computador: painel em duas colunas
+    ? `${sTopo}${sPend}${sBemvindo}${sKpi}<div class="dash"><div>${sEstoque}${sGraf}${s6m}</div><div>${sProx}${sRel}</div></div>`
+    : `${sTopo}${sQuick}${sPend}${sBemvindo}${sKpi}${sEstoque}${sProx}${sGraf}${s6m}${sRel}`;
   $$('[data-per]').forEach(b => b.onclick = () => { periodo = b.dataset.per; render(); });
   const pl = $('[data-pend]'); if (pl) pl.addEventListener('click', () => { filtroEv = 'pend'; }, true);
   bindCommon();
@@ -720,6 +744,7 @@ function vEstoque() {
   const zerados = state.produtos.filter(p => !temEstoque(p));
   if (filtroEst === 'zerados' && !zerados.length) filtroEst = 'todos';
   app.innerHTML = `<h2>Estoque</h2>
+    ${ehPC() ? `<div class="acoes"><button class="btn sec sm" data-pc="importarEstoque">📥 Importar planilha</button><a class="btn sec sm" href="#contagem">📋 Contagem de estoque</a><button class="btn sec sm" data-pc="excelEstoque">⬇️ Excel</button></div>` : ''}
     <div class="chips">${[['todos', 'Em estoque'], ['bebida', 'Bebidas'], ['componente', 'Componentes'], ['baixo', 'Acabando'], ...(zerados.length ? [['zerados', `Acabaram (${zerados.length})`]] : [])].map(([k, l]) => `<button class="chip ${filtroEst === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
     ${state.produtos.length ? `<input class="search" id="busca" placeholder="Buscar item…" value="${esc(buscaEst)}">` : ''}
     <div id="lista"></div>
@@ -738,7 +763,13 @@ function vEstoque() {
     const cab = filtroEst === 'zerados'
       ? `<div class="small muted" style="margin:0 2px 8px">Itens que já acabaram. Eles continuam cadastrados para facilitar a próxima compra.</div>${semUso.length ? `<button class="btn sec sm" id="limpar" style="margin-bottom:10px">🧹 Apagar ${semUso.length} item(ns) que nunca foram usados</button>` : ''}`
       : `<div class="small muted" style="margin:0 2px 8px">${P.length} itens em estoque · valor estimado ${brl(tot)}</div>`;
-    $('#lista').innerHTML = P.length ? `${cab}<div class="list">${P.map(p => {
+    const tabelaPC = () => `${cab}<div class="tbl"><table class="t big"><thead><tr><th>Item</th><th>Tipo</th><th>Em estoque</th><th>Custo por unidade</th><th>Valor em estoque</th><th>Situação</th></tr></thead><tbody>${P.map(p => {
+      const baixo = temEstoque(p) && (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo;
+      return `<tr class="click" data-prod="${p.id}"><td><b>${esc(p.nome)}</b></td><td><span class="tag ${p.categoria === 'bebida' ? 'beb' : 'comp'}">${p.categoria === 'bebida' ? 'Bebida' : 'Componente'}</span></td>
+        <td data-v="${p.estoque || 0}"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}</td><td data-v="${p.custoMedio || 0}">${p.custoMedio ? brl(p.custoMedio) : '<span class="muted">sem custo</span>'}</td>
+        <td data-v="${Math.max(0, p.estoque || 0) * (p.custoMedio || 0)}">${brl(Math.max(0, p.estoque || 0) * (p.custoMedio || 0))}</td><td>${baixo ? '<span class="tag low">acabando</span>' : (temEstoque(p) ? '<span class="tag ok">ok</span>' : '<span class="tag low">acabou</span>')}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
+    $('#lista').innerHTML = P.length && ehPC() ? tabelaPC() : P.length ? `${cab}<div class="list">${P.map(p => {
       const baixo = temEstoque(p) && (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo;
       return `<div class="row" data-prod="${p.id}"><div class="main"><div class="t">${esc(p.nome)}</div><div class="d"><span class="tag ${p.categoria === 'bebida' ? 'beb' : 'comp'}">${p.categoria === 'bebida' ? 'Bebida' : 'Componente'}</span> ${p.custoMedio ? brl(p.custoMedio) + '/' + esc(p.unidade) : 'sem custo'}</div></div>
       <div class="r"><div class="num"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}</div>${baixo ? '<span class="tag low">acabando</span>' : (temEstoque(p) ? `<div class="d">${brl(Math.max(0, p.estoque || 0) * (p.custoMedio || 0))}</div>` : '<span class="tag low">acabou</span>')}</div></div>`;
@@ -750,12 +781,13 @@ function vEstoque() {
       if (!confirm('Apagar ' + semUso.length + ' item(ns) com estoque zero que nunca foram comprados nem usados?\n\n' + semUso.map(p => p.nome).join(', '))) return;
       store.batch(() => {
         semUso.forEach(p => store.remove('produtos', p.id));
+        registrar('Apagou itens sem uso', semUso.map(p => p.nome).join(', '));
         const ids = new Set(semUso.map(p => p.id));
         store.saveConfig({ ...state.config, mix: (state.config.mix || []).filter(m => !ids.has(m.produtoId)), componentes: (state.config.componentes || []).filter(c => !ids.has(c.produtoId)) });
       });
       toast(semUso.length + ' item(ns) apagados');
     };
-    bindCommon();
+    ativarOrdenacao(); bindCommon();
   };
   $$('[data-f]').forEach(b => b.onclick = () => { filtroEst = b.dataset.f; render(); });
   const bu = $('#busca'); if (bu) bu.oninput = e => { buscaEst = e.target.value; desenha(); };
@@ -795,7 +827,16 @@ function formProduto(p, onSaved, nomeInicial) {
       const d = { nome: f.nome.value.trim(), categoria: cat, unidade: f.unidade.value, volumeMl: cat === 'bebida' ? num(f.volumeMl.value) : 0, porEmbalagem: cat === 'bebida' ? 0 : num(f.porEmbalagem.value), estoque: num(f.estoque.value), minimo: num(f.minimo.value), custoMedio: num(f.custoMedio.value) };
       if (!d.nome) return;
       let id;
-      if (novo) id = store.add('produtos', { ...d, criadoEm: Date.now() }); else { id = p.id; store.update('produtos', p.id, d); }
+      if (novo) { id = store.add('produtos', { ...d, criadoEm: Date.now() }); registrar('Cadastrou item', `${d.nome} · ${fmtN(d.estoque)} ${d.unidade}`); }
+      else {
+        id = p.id; store.update('produtos', p.id, d);
+        const mud = [];
+        if (d.nome !== p.nome) mud.push(`nome: ${p.nome} → ${d.nome}`);
+        if (r3(d.estoque) !== r3(p.estoque || 0)) mud.push(`estoque: ${fmtN(p.estoque)} → ${fmtN(d.estoque)}`);
+        if (r3(d.custoMedio) !== r3(p.custoMedio || 0)) mud.push(`custo: ${brl(p.custoMedio)} → ${brl(d.custoMedio)}`);
+        if (r3(d.minimo) !== r3(p.minimo || 0)) mud.push(`aviso: ${fmtN(p.minimo)} → ${fmtN(d.minimo)}`);
+        if (mud.length) registrar('Alterou item', `${d.nome}: ${mud.join('; ')}`);
+      }
       sh.close(); toast('Item salvo');
       if (onSaved) onSaved(id);
     };
@@ -804,6 +845,7 @@ function formProduto(p, onSaved, nomeInicial) {
       store.batch(() => {
         store.remove('produtos', p.id);
         store.saveConfig({ ...state.config, mix: (state.config.mix || []).filter(m => m.produtoId !== p.id), componentes: (state.config.componentes || []).filter(c => c.produtoId !== p.id) });
+        registrar('Excluiu item', p.nome);
       });
       sh.close(); toast('Item excluído');
     };
@@ -855,6 +897,7 @@ function itemsEditor(box, itens, mode, onChange) {
       <input data-n="ml" inputmode="numeric" placeholder="ml de cada (ex.: 1000)"><button type="button" class="btn sm" data-n="ok">Criar</button></div>`;
     $$('[data-c]', box2).forEach(b => b.onclick = () => { cat = b.dataset.c; $$('[data-c]', box2).forEach(x => x.classList.toggle('on', x === b)); $('[data-n=un]', box2).value = cat === 'bebida' ? 'garrafa' : 'un'; $('[data-n=ml]', box2).style.visibility = cat === 'bebida' ? '' : 'hidden'; });
     $('[data-n=ok]', box2).onclick = () => {
+      registrar('Cadastrou item', nome);
       const id = store.add('produtos', { nome, categoria: cat, unidade: $('[data-n=un]', box2).value, volumeMl: cat === 'bebida' ? num($('[data-n=ml]', box2).value) : 0, estoque: 0, minimo: 0, custoMedio: 0, criadoEm: Date.now() });
       toast('"' + nome + '" cadastrado no estoque');
       escolher(row, id);
@@ -910,7 +953,7 @@ function itemsEditor(box, itens, mode, onChange) {
 // ---------------------------------------------------------------- COMPRAS
 let buscaCompra = '';
 function vCompras() {
-  app.innerHTML = `<h2>Compras</h2>${state.compras.length ? `<input class="search" id="busca" placeholder="Buscar por local ou item…" value="${esc(buscaCompra)}">` : ''}<div id="lista"></div>
+  app.innerHTML = `<h2>Compras</h2>${ehPC() ? `<div class="acoes"><button class="btn sec sm" data-pc="importarCompras">📥 Importar planilha</button><button class="btn sec sm" data-pc="excelCompras">⬇️ Excel</button><a class="btn sec sm" href="#precos">💲 Comparar preços</a></div>` : ''}${state.compras.length ? `<input class="search" id="busca" placeholder="Buscar por local ou item…" value="${esc(buscaCompra)}">` : ''}<div id="lista"></div>
     <button class="fab" data-act="novaCompra">＋ Compra</button>`;
   const desenha = () => {
     const b = buscaCompra.toLowerCase();
@@ -918,6 +961,14 @@ function vCompras() {
       .sort((a, b) => (b.data || '').localeCompare(a.data || '') || (b.criadoEm || 0) - (a.criadoEm || 0));
     if (!C.length) { $('#lista').innerHTML = state.compras.length ? '<div class="empty">Nenhuma compra encontrada</div>' : `<div class="card empty"><div style="font-size:36px">🛒</div><b>Nenhuma compra ainda</b><p class="small">Toque em <b>＋ Compra</b> e anote o que comprou, onde e quanto pagou. Os itens entram no estoque sozinhos.</p></div>`; return; }
     const grupos = {}; C.forEach(c => (grupos[(c.data || '').slice(0, 7)] ||= []).push(c));
+    if (ehPC()) {
+      $('#lista').innerHTML = `<div class="tbl"><table class="t big"><thead><tr><th>Data</th><th>Local</th><th>Itens</th><th>Lançado por</th><th>Total</th></tr></thead><tbody>${Object.entries(grupos).map(([m, cs]) =>
+        `<tr class="grp"><td colspan="4">${m ? fmtMes(m) : 'Sem data'}</td><td>${brl(cs.reduce((s, c) => s + (c.total || 0), 0))}</td></tr>` +
+        cs.map(c => `<tr class="click" data-c="${c.id}"><td data-v="${esc(c.data || '')}">${fmtD(c.data)}</td><td><b>${esc(c.local || 'Sem local')}</b></td><td class="wrap">${esc(c.itens.map(i => fmtN(i.qtd) + ' ' + i.nome).join(', '))}</td><td>${esc(c.por || '—')}</td><td data-v="${c.total || 0}"><b>${brl(c.total)}</b></td></tr>`).join('')).join('')}</tbody></table></div>`;
+      $$('[data-c]', app).forEach(r => r.onclick = () => formCompra(state.compras.find(c => c.id === r.dataset.c)));
+      ativarOrdenacao(); bindCommon();
+      return;
+    }
     $('#lista').innerHTML = Object.entries(grupos).map(([m, cs]) => `<h3 style="display:flex;justify-content:space-between"><span>${m ? fmtMes(m) : 'Sem data'}</span><span class="num">${brl(cs.reduce((s, c) => s + (c.total || 0), 0))}</span></h3>
       <div class="list">${cs.map(c => `<div class="row" data-c="${c.id}"><div class="main"><div class="t">${esc(c.local || 'Sem local')}</div><div class="d">${fmtD(c.data)} · ${esc(c.itens.map(i => i.nome).slice(0, 3).join(', '))}${c.itens.length > 3 ? '…' : ''}${c.por ? ' · por ' + esc(c.por) : ''}</div></div><div class="r"><b>${brl(c.total)}</b><div class="d">${c.itens.length} item(ns)</div></div></div>`).join('')}</div>`).join('');
     $$('[data-c]', app).forEach(r => r.onclick = () => formCompra(state.compras.find(c => c.id === r.dataset.c)));
@@ -974,12 +1025,20 @@ function vEventos() {
   const real = state.eventos.filter(e => e.status === 'realizado');
   app.innerHTML = `<h2>Eventos</h2>
     <button class="rapido" data-act="gastoRapido"><span>⚡</span><div><b>Gasto rápido</b><small>Está no evento? Anote o que saiu (ex.: 1 L de vodka, 20 copos) e complete o resto depois.</small></div></button>
-    <div class="chips">${[['prox', 'A realizar'], ...(nPend ? [['pend', `⚠️ Completar (${nPend})`]] : []), ['real', 'Realizados'], ['todos', 'Todos']].map(([k, l]) => `<button class="chip ${filtroEv === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+    ${ehPC() ? `<div class="acoes"><div class="seg sm" style="margin:0"><button type="button" class="${modoEv === 'lista' ? 'on' : ''}" data-me="lista">☰ Lista</button><button type="button" class="${modoEv === 'cal' ? 'on' : ''}" data-me="cal">📅 Calendário</button></div><button class="btn sec sm" data-pc="excelEventos">⬇️ Excel</button></div>` : ''}
+    ${ehPC() && modoEv === 'cal' ? calendarioHTML() : `<div class="chips">${[['prox', 'A realizar'], ...(nPend ? [['pend', `⚠️ Completar (${nPend})`]] : []), ['real', 'Realizados'], ['todos', 'Todos']].map(([k, l]) => `<button class="chip ${filtroEv === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
     ${filtroEv === 'real' && real.length ? `<div class="grid" style="margin-bottom:12px"><div class="kpi"><div class="l">Faturado</div><div class="v">${brl(real.reduce((s, e) => s + (Number(e.preco) || 0), 0))}</div></div><div class="kpi"><div class="l">Lucro total</div><div class="v">${brl(real.reduce((s, e) => s + lucroEvento(e), 0))}</div></div></div>` : ''}
-    <div class="list">${E.length ? E.map(rowEvento).join('') : '<div class="empty">Nenhum evento aqui.<br>Crie um em <b>＋ Evento</b>, use o <b>Gasto rápido</b> ou salve um orçamento.</div>'}</div>
+    ${E.length && ehPC() ? `<div class="tbl"><table class="t big"><thead><tr><th>Data</th><th>Evento</th><th>Cliente</th><th>Convidados</th><th>Situação</th><th>Cobrado</th><th>Lucro</th></tr></thead><tbody>${E.map(e => {
+      const st = STATUS[e.status] || STATUS.orcamento; const l = lucroEvento(e);
+      return `<tr class="click" data-ev="${e.id}"><td data-v="${esc(e.data || '')}">${fmtD(e.data)}</td><td><b>${esc(e.nome || 'Evento')}</b>${e.local ? `<div class="small muted">${esc(e.local)}</div>` : ''}</td><td>${esc(e.cliente || '—')}</td><td data-v="${e.convidados || 0}">${e.convidados || '—'}</td>
+        <td>${eventoPendente(e) ? '<span class="tag orc">⚠️ completar</span>' : `<span class="tag ${st[1]}">${st[0]}</span>`}${e.baixado ? ' <span class="tag ok">baixado</span>' : ''}</td><td data-v="${e.preco || 0}">${e.preco ? brl(e.preco) : '—'}</td><td data-v="${l}" class="${l < 0 ? 'neg' : 'pos'}"><b>${e.preco ? brl(l) : '—'}</b></td></tr>`;
+    }).join('')}</tbody></table></div>`
+    : `<div class="list">${E.length ? E.map(rowEvento).join('') : '<div class="empty">Nenhum evento aqui.<br>Crie um em <b>＋ Evento</b>, use o <b>Gasto rápido</b> ou salve um orçamento.</div>'}</div>`}`}
     <button class="fab" data-act="novoEvento">＋ Evento</button>`;
   $$('[data-f]').forEach(b => b.onclick = () => { filtroEv = b.dataset.f; render(); });
-  bindCommon();
+  $$('[data-me]').forEach(b => b.onclick = () => { modoEv = b.dataset.me; render(); });
+  if (ehPC() && modoEv === 'cal') bindCalendario();
+  ativarOrdenacao(); bindCommon();
 }
 
 // Gasto rápido: valor + o quê + qual evento. Se não houver evento, cria um "a completar".
@@ -1084,6 +1143,7 @@ function gastoRapido(eventoFixo, onSaved) {
         }
         store.add('gastos', { tipo: 'consumo', eventoId, produtoId: p.id, nome: p.nome, qtd, qtdInformada: informado, unidadeInformada: op.id === 'base' ? p.unidade : (op.id === 'uni' ? 'un' : op.id), custoUnit: r3(p.custoMedio || 0), data: hoje(), criadoEm: Date.now(), por: nomeUsuario() });
         store.inc('produtos', p.id, 'estoque', -qtd);
+        registrar('Gasto rápido', `${fmtN(informado)} ${op.id === 'base' ? p.unidade : op.nome} de ${p.nome}`);
       });
       toast('Anotado: ' + fmtN(informado) + ' ' + (op.id === 'base' ? p.unidade : op.nome) + ' de ' + p.nome + (criou ? ' · complete o evento depois' : ''));
       if (onSaved) onSaved();
@@ -1100,6 +1160,7 @@ function apagarConsumo(g) {
   store.batch(() => {
     if (g.produtoId && g.qtd && prod(g.produtoId)) store.inc('produtos', g.produtoId, 'estoque', g.qtd);
     store.remove('gastos', g.id);
+    registrar('Apagou anotação', descreveConsumo(g));
   });
 }
 
@@ -1120,7 +1181,7 @@ function formEvento(ev, preset) {
       ${novo ? '' : `<h3>Anotado durante o evento (gasto rápido)</h3><div id="gastos"></div>`}
       <h3>Bebidas e componentes do estoque</h3>
       <div id="itens"></div>
-      <button type="button" class="btn sec sm" id="auto" style="margin-top:6px">🧮 Calcular pela regra do orçamento</button>
+      <div class="btns" style="margin-top:6px"><button type="button" class="btn sec sm" id="auto">🧮 Calcular pela regra do orçamento</button>${ehPC() ? '<button type="button" class="btn sec sm" id="evLista">🖨️ Lista de compras deste evento</button>' : ''}</div>
       <div class="card" style="margin-top:12px" id="res"></div>
       <label class="f">Observação<input name="obs" value="${esc(ev.obs)}"></label>
       <div class="btns"><button class="btn" style="flex:1">Salvar</button>
@@ -1148,6 +1209,10 @@ function formEvento(ev, preset) {
         ${tmp.preco ? `<div class="small muted">Margem sobre o valor cobrado: ${fmtN(l / tmp.preco * 100, 1)}%</div>` : '<div class="small muted">Informe o valor cobrado para ver o lucro.</div>'}`;
     };
     const ed = itemsEditor($('#itens', el), ev.itens || [], 'evento', res);
+    if ($('#evLista', el)) $('#evLista', el).onclick = () => {
+      const falt = ed.read().map(i => { const p = prod(i.produtoId); return p ? { p, falta: Math.max(0, r3(i.qtd - (p.estoque || 0))) } : null; }).filter(x => x && x.falta > 0);
+      imprimirListaCompras(falt, `Evento: ${f.nome.value || 'sem nome'}${f.data.value ? ' · ' + fmtD(f.data.value) : ''}${num(f.convidados.value) ? ' · ' + num(f.convidados.value) + ' convidados' : ''}.`);
+    };
     ['preco', 'outrosCustos'].forEach(n => f[n].oninput = res);
     desenhaGastos(); res();
     $('#auto', el).onclick = () => {
@@ -1192,8 +1257,8 @@ function colunas(pares, id) {
   const max = Math.max(...pares.map(p => p[1]), 1);
   const iMax = pares.findIndex(p => p[1] === max);
   return `<div class="cols" id="${id}">${pares.map(([k, v], i) => `<button type="button" class="col" data-v="${esc(k)}: ${brl(v)}" title="${esc(k)}: ${brl(v)}">
-      <span class="cv">${i === iMax || i === pares.length - 1 ? money(v).replace(/,\d\d$/, '') : ''}</span><i style="height:${Math.max(v > 0 ? 3 : 0, v / max * 100).toFixed(1)}%"></i><span class="cl">${esc(k)}</span></button>`).join('')}</div>
-    <div class="small muted cap" data-cap="${id}">Toque numa coluna para ver o valor.</div>`;
+      <span class="cv">${i === iMax || i === pares.length - 1 ? money(v).replace(/,\d\d$/, '') : ''}</span><i style="height:${Math.max(v > 0 ? 3 : 0, v / max * 82).toFixed(1)}%"></i><span class="cl">${esc(k)}</span></button>`).join('')}</div>
+    <div class="small muted cap" data-cap="${id}">${ehPC() ? 'Clique' : 'Toque'} numa coluna para ver o valor.</div>`;
 }
 function barrasRel(linhas, vazio) {
   // linhas: [rótulo, valor, texto à direita, negativo?]
@@ -1235,16 +1300,28 @@ function vRelatorios() {
       <div class="kpi"><div class="l">Lucro</div><div class="v ${lucro < 0 ? 'neg' : ''}">${brl(lucro)}</div><div class="s">${fat ? 'margem de ' + fmtN(lucro / fat * 100, 0) + '%' : '—'}</div></div>
       <div class="kpi"><div class="l">Gasto em compras</div><div class="v">${brl(totCompras)}</div><div class="s">${compras.length} compra(s)</div></div>
     </div>
+    <div class="rgrid">
+    <div class="rbox">
     <h3>Compras por mês</h3>
     <div class="card">${colunas(Object.entries(meses).map(([k, v]) => [perRel > 6 ? fmtMes(k).slice(0, 3) : fmtMes(k), v]), 'cMes')}</div>
+    </div>
+    <div class="rbox">
     <h3>Lucro por evento · ${nomeP}</h3>
     <div class="card">${barrasRel(evs.slice(-8).reverse().map(e => { const l = lucroEvento(e); return [(e.nome || 'Evento') + ' · ' + fmtD(e.data).slice(0, 5), l, (l < 0 ? '−' : '') + brl(Math.abs(l)) + (l < 0 ? ' (prejuízo)' : ''), l < 0]; }), 'Nenhum evento realizado no período. Marque o evento como "Realizado" para ele entrar aqui.')}</div>
+    </div>
+    <div class="rbox">
     <h3>O que mais sai nos eventos</h3>
     <div class="card">${barrasRel(top.map(t => [t.nome, t.custo, fmtN(t.qtd, 1) + ' ' + t.un + ' · ' + brl(t.custo)]), 'Ainda não há itens usados em eventos (gasto rápido ou baixa no estoque).')}</div>
+    </div>
+    <div class="rbox">
     <h3>Onde mais compra</h3>
     <div class="card">${barrasRel(Object.entries(loc).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => [k, v, brl(v)]))}</div>
+    </div>
+    <div class="rbox">
     <h3>Bebidas x componentes nas compras</h3>
     <div class="card">${barrasRel([['Bebidas', cat.bebida, brl(cat.bebida)], ['Componentes', cat.componente, brl(cat.componente)]].filter(x => x[1] > 0))}</div>
+    </div>
+    </div>
     <details class="card tabela"><summary>Ver em tabela</summary>
       <table class="t"><tr><th>Mês</th><th>Compras R$</th></tr>${Object.entries(meses).map(([k, v]) => `<tr><td>${fmtMes(k)}</td><td>${money(v)}</td></tr>`).join('')}</table>
       ${evs.length ? `<table class="t" style="margin-top:12px"><tr><th>Evento</th><th>Cobrado</th><th>Lucro</th></tr>${evs.map(e => `<tr><td>${esc(e.nome || 'Evento')}<div class="small muted">${fmtD(e.data)}</div></td><td>${money(e.preco)}</td><td class="${lucroEvento(e) < 0 ? 'neg' : ''}">${money(lucroEvento(e))}</td></tr>`).join('')}</table>` : ''}
@@ -1263,6 +1340,7 @@ function vOrcamento() {
   const semVol = beb.filter(p => !p.volumeMl);
   app.innerHTML = `<h2>Orçamento de open bar</h2>
     <p class="muted small" style="margin-top:-6px">Descubra quanto vai precisar de bebida e de material, o que falta comprar e quanto cobrar. Os preços vêm do custo das suas compras.</p>
+    <div class="orcgrid"><div class="orcA">
     <div class="card">
       <div class="stp"><span>1</span>A festa</div>
       <div class="three"><label class="f">Convidados<input id="o_conv" inputmode="numeric" value="${inNum(orc.convidados)}"></label>
@@ -1287,8 +1365,9 @@ function vOrcamento() {
       <div class="two"><label class="f">Outros custos (R$)<input id="o_outros" inputmode="decimal" value="${inNum(orc.outros)}" placeholder="0,00"><span class="hint">Equipe, transporte, aluguel de material…</span></label>
       <label class="f">Margem de lucro (%)<input id="o_margem" inputmode="numeric" value="${inNum(orc.margem)}"><span class="hint">100% = cobrar o dobro do custo.</span></label></div>
     </div>
+    </div><div class="orcB">
     <div class="stp" style="margin:16px 2px 8px"><span>4</span>Resultado</div>
-    <div id="out"></div>`;
+    <div id="out"></div></div></div>`;
   const out = () => {
     const r = calcOrcamento(orc, cfg);
     const soma = (orc.mix || []).reduce((s, m) => s + (Number(m.perc) || 0), 0);
@@ -1304,7 +1383,7 @@ function vOrcamento() {
       <div class="card scroll">${r.lista.length ? `<table class="t"><tr><th>Item</th><th>Precisa</th><th>Tem</th><th>Falta</th><th>Custo R$</th></tr>
         ${r.lista.map(l => `<tr><td>${esc(l.p.nome)}<div class="small muted">${esc(l.p.unidade)}</div></td><td>${fmtN(l.qtd)}</td><td>${fmtN(l.estoque)}</td><td class="${l.falta > 0 ? 'neg' : ''}"><b>${l.falta > 0 ? fmtN(l.falta) : '—'}</b></td><td>${money(l.custo)}</td></tr>`).join('')}
         <tr><td><b>Total</b></td><td></td><td></td><td></td><td><b>${money(r.custo)}</b></td></tr><tr><td colspan="4" class="small">Custo do que falta comprar</td><td class="small">${money(r.custoFalta)}</td></tr></table>` : '<div class="empty small">Monte o pacote de bebidas acima para ver a lista.</div>'}</div>
-      <div class="btns"><button class="btn" id="virarEv">Salvar como evento</button><button class="btn sec" id="share">Compartilhar o que falta</button></div>
+      <div class="btns"><button class="btn" id="virarEv">Salvar como evento</button>${ehPC() ? '<button class="btn acc" id="propPDF">📄 Proposta para o cliente (PDF)</button><button class="btn sec" id="listaPDF">🖨️ Lista de compras</button>' : '<button class="btn sec" id="share">Compartilhar o que falta</button>'}</div>
       <details class="card expl"><summary>Como esse cálculo funciona?</summary>
         <ol>
           <li><b>Quem bebe:</b> ${orc.convidados || 0} convidados × ${fmtN(orc.perc, 0)}% = <b>${fmtN(r.bebedores, 0)} pessoas</b>.</li>
@@ -1316,7 +1395,9 @@ function vOrcamento() {
         <p class="small muted">Esses números são estimativas. Ajuste as regras com a experiência dos eventos em <a href="#config">⚙️ Configurações</a>.</p>
       </details>`;
     $('#virarEv').onclick = () => formEvento(null, { convidados: orc.convidados, horas: orc.horas, preco: Math.round(r.preco), outrosCustos: orc.outros, itens: r.lista.map(l => ({ produtoId: l.p.id, nome: l.p.nome, qtd: l.qtd, custoUnit: l.p.custoMedio || 0 })) });
-    $('#share').onclick = () => {
+    if ($('#propPDF')) $('#propPDF').onclick = () => gerarProposta(r, orc);
+    if ($('#listaPDF')) $('#listaPDF').onclick = () => imprimirListaCompras(r.lista.filter(l => l.falta > 0), `Para um open bar de ${orc.convidados} convidados e ${fmtN(orc.horas)} horas.`);
+    if ($('#share')) $('#share').onclick = () => {
       const falt = r.lista.filter(l => l.falta > 0);
       const txt = `Lista de compras — open bar ${orc.convidados} convidados, ${orc.horas}h\n` + (falt.length ? falt.map(l => `• ${l.p.nome}: ${fmtN(l.falta)} ${l.p.unidade}`).join('\n') + `\nEstimativa: ${brl(r.custoFalta)}` : 'Tudo já está em estoque.');
       if (navigator.share) navigator.share({ text: txt }).catch(() => { });
@@ -1468,6 +1549,16 @@ function vConfig() {
       <div class="btns"><button type="button" class="btn sec sm" id="addRegra" ${P.length ? '' : 'disabled'}>＋ Regra</button></div>
       <div class="btns"><button class="btn" style="flex:1">Salvar regras</button></div>
     </form></div>
+    ${ehPC() ? `<h3>Planilhas e PDF</h3>
+    <div class="card"><div class="btns" style="margin-top:0"><button class="btn sec sm" data-pc="excelTudo">⬇️ Exportar tudo para Excel (.xlsx)</button><button class="btn sec sm" data-pc="importarEstoque">📥 Importar estoque</button><button class="btn sec sm" data-pc="importarCompras">📥 Importar compras</button><a class="btn sec sm" href="#historico">🕘 Histórico de alterações</a></div>
+      <p class="small muted">O Excel sai com uma aba para Estoque, Compras, Eventos e Gasto rápido, já com os totais.</p></div>` : ''}
+    ${NO_PC && window.WMIX_DESKTOP?.backup ? `<h3>Backup automático</h3>
+    <div class="card"><p style="margin-top:0">Uma vez por semana o programa salva uma cópia de todos os dados neste computador, na pasta <b>Documentos › Gestão WMix › Backups</b>. Ficam só os <b>2 backups mais recentes</b>; os mais antigos são apagados sozinhos.</p>
+      <p class="small muted" id="infoBackup">Último backup: ${(() => { let u = 0; try { u = +localStorage.getItem('gestao_ult_backup') || 0; } catch (e) { } return u ? fmtHora(u) : 'ainda não foi feito'; })()}</p>
+      <div class="btns"><button class="btn sec sm" data-pc="backupAgora">💾 Fazer backup agora</button><button class="btn sec sm" data-pc="abrirBackup">📂 Abrir a pasta</button></div></div>
+    <h3>Tela</h3>
+    <div class="card"><div class="btns" style="margin-top:0"><button class="btn sec sm" data-pc="zoomMenos">A− Diminuir</button><button class="btn sec sm" data-pc="zoom100">100%</button><button class="btn sec sm" data-pc="zoomMais">A+ Aumentar</button><button class="btn sec sm" data-pc="telaCheia">⛶ Tela cheia</button></div>
+      <p class="small muted">Atalhos: <b>Ctrl +</b> e <b>Ctrl −</b> mudam o tamanho, <b>Ctrl 0</b> volta ao normal, <b>F11</b> tela cheia. O tamanho escolhido fica salvo.</p></div>` : ''}
     <h3>Dados</h3>
     <div class="card"><div class="btns" style="margin-top:0">
       <button class="btn sec sm" id="csvC">Exportar compras (planilha)</button>
@@ -1527,6 +1618,7 @@ const regraHtml = P => r => `<div class="rg items"><div class="it"><select data-
 
 // ---------------------------------------------------------------- ações comuns
 function bindCommon() {
+  $$('[data-pc]', app).forEach(b => b.onclick = () => ({ importarEstoque: () => abrirImportar('estoque'), importarCompras: () => abrirImportar('compras'), excelEstoque: () => exportarExcel('estoque'), excelCompras: () => exportarExcel('compras'), excelEventos: () => exportarExcel('eventos'), excelTudo: () => exportarExcel('tudo'), backupAgora: () => backupAgora(true), abrirBackup: () => window.WMIX_DESKTOP?.abrirPastaBackup?.(), zoomMais: () => window.WMIX_DESKTOP?.zoom?.(1), zoomMenos: () => window.WMIX_DESKTOP?.zoom?.(-1), zoom100: () => window.WMIX_DESKTOP?.zoom?.(0), telaCheia: () => window.WMIX_DESKTOP?.telaCheia?.() })[b.dataset.pc]?.());
   $$('[data-act]', app).forEach(b => b.onclick = e => {
     e.preventDefault();
     const a = b.dataset.act;
@@ -1546,6 +1638,559 @@ $('#chipUser').onclick = () => abrirStatus();
 $('#titulo').textContent = window.APP_NOME || 'Gestão WMix';
 document.title = window.APP_NOME || 'Gestão WMix';
 if (!INSTALADO && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { });
+
+// ---------------------------------------------------------------- PLANILHAS (.xlsx) sem bibliotecas de fora
+// Gera e lê arquivos do Excel direto no app (um .xlsx é um .zip com arquivos XML dentro).
+const XLSX_MINI = (() => {
+  const enc = new TextEncoder();
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const xml = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  // ZIP sem compressão
+  function zip(arquivos) {
+    const partes = [], central = []; let pos = 0;
+    for (const [nome, conteudo] of arquivos) {
+      const n = enc.encode(nome), d = typeof conteudo === 'string' ? enc.encode(conteudo) : conteudo, c = crc32(d);
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+      h.setUint32(14, c, true); h.setUint32(18, d.length, true); h.setUint32(22, d.length, true); h.setUint16(26, n.length, true);
+      partes.push(new Uint8Array(h.buffer), n, d);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+      ch.setUint32(16, c, true); ch.setUint32(20, d.length, true); ch.setUint32(24, d.length, true); ch.setUint16(28, n.length, true); ch.setUint32(42, pos, true);
+      central.push(new Uint8Array(ch.buffer), n);
+      pos += 30 + n.length + d.length;
+    }
+    const tamCentral = central.reduce((s, b) => s + b.length, 0);
+    const fim = new DataView(new ArrayBuffer(22));
+    fim.setUint32(0, 0x06054b50, true); fim.setUint16(8, arquivos.length, true); fim.setUint16(10, arquivos.length, true);
+    fim.setUint32(12, tamCentral, true); fim.setUint32(16, pos, true);
+    return new Blob([...partes, ...central, new Uint8Array(fim.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+  const colNome = i => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+  // abas: [{ nome, colunas: [{ titulo, tipo: 'texto'|'numero'|'dinheiro'|'data', largura }], linhas: [[...]], total: [...] }]
+  function gerar(abas) {
+    const planilha = a => {
+      const linhas = [];
+      const cel = (v, r, c, tipo, negrito) => {
+        const ref = colNome(c) + r; const st = (negrito ? 1 : 0) + (tipo === 'dinheiro' ? 2 : tipo === 'numero' ? 4 : tipo === 'data' ? 6 : 0);
+        if (v === null || v === undefined || v === '') return `<c r="${ref}" s="${st}"/>`;
+        if ((tipo === 'numero' || tipo === 'dinheiro') && typeof v === 'number' && isFinite(v)) return `<c r="${ref}" s="${st}"><v>${v}</v></c>`;
+        if (tipo === 'data' && /^\d{4}-\d{2}-\d{2}$/.test(v)) { const d = (Date.UTC(+v.slice(0, 4), +v.slice(5, 7) - 1, +v.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 864e5; return `<c r="${ref}" s="${st}"><v>${d}</v></c>`; }
+        return `<c r="${ref}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${xml(v)}</t></is></c>`;
+      };
+      linhas.push(`<row r="1">${a.colunas.map((c, i) => cel(c.titulo, 1, i, 'texto', true)).join('')}</row>`);
+      a.linhas.forEach((l, j) => linhas.push(`<row r="${j + 2}">${l.map((v, i) => cel(v, j + 2, i, a.colunas[i]?.tipo)).join('')}</row>`));
+      if (a.total) { const r = a.linhas.length + 2; linhas.push(`<row r="${r}">${a.total.map((v, i) => cel(v, r, i, a.colunas[i]?.tipo, true)).join('')}</row>`); }
+      const cols = a.colunas.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c.largura || 16}" customWidth="1"/>`).join('');
+      return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${linhas.join('')}</sheetData></worksheet>`;
+    };
+    const nomes = abas.map((a, i) => xml(String(a.nome || 'Aba ' + (i + 1)).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31)));
+    const arq = [
+      ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${abas.map((a, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+      ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+      ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${abas.map((a, i) => `<sheet name="${nomes[i]}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`],
+      ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${abas.map((a, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${abas.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+      ['xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;R$&quot;\\ #,##0.00"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+      ...abas.map((a, i) => [`xl/worksheets/sheet${i + 1}.xml`, planilha(a)])
+    ];
+    return zip(arq);
+  }
+  // ---- leitura
+  async function inflar(bytes, metodo) {
+    if (metodo === 0) return bytes;
+    if (typeof DecompressionStream === 'undefined') throw new Error('Este aparelho não consegue abrir .xlsx. Salve a planilha como CSV.');
+    const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  }
+  async function unzip(buf) {
+    const u = new Uint8Array(buf), dv = new DataView(buf); let e = u.length - 22;
+    while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error('Arquivo não é uma planilha .xlsx válida');
+    const total = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true); const out = {};
+    const dec = new TextDecoder();
+    for (let i = 0; i < total; i++) {
+      const metodo = dv.getUint16(p + 10, true), tam = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), loc = dv.getUint32(p + 42, true);
+      const nome = dec.decode(u.subarray(p + 46, p + 46 + nl));
+      const lnl = dv.getUint16(loc + 26, true), lel = dv.getUint16(loc + 28, true), ini = loc + 30 + lnl + lel;
+      out[nome] = { metodo, dados: u.subarray(ini, ini + tam) };
+      p += 46 + nl + el + cl;
+    }
+    return out;
+  }
+  async function ler(buf) {
+    const z = await unzip(buf); const dec = new TextDecoder(); const dp = new DOMParser();
+    const txt = async n => { const f = z[n]; return f ? dec.decode(await inflar(f.dados, f.metodo)) : null; };
+    const ss = [];
+    const sst = await txt('xl/sharedStrings.xml');
+    if (sst) dp.parseFromString(sst, 'application/xml').querySelectorAll('si').forEach(si => ss.push(Array.from(si.getElementsByTagName('t')).map(t => t.textContent).join('')));
+    // primeira aba
+    let caminho = 'xl/worksheets/sheet1.xml';
+    const wb = await txt('xl/workbook.xml'), rels = await txt('xl/_rels/workbook.xml.rels');
+    if (wb && rels) {
+      const s1 = dp.parseFromString(wb, 'application/xml').getElementsByTagName('sheet')[0];
+      const rid = s1 && (s1.getAttribute('r:id') || s1.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id'));
+      const rel = Array.from(dp.parseFromString(rels, 'application/xml').getElementsByTagName('Relationship')).find(r => r.getAttribute('Id') === rid);
+      if (rel) { const t = rel.getAttribute('Target').replace(/^\/?(xl\/)?/, ''); caminho = 'xl/' + t; }
+    }
+    const sh = await txt(caminho); if (!sh) throw new Error('Não encontrei a primeira aba da planilha');
+    const doc = dp.parseFromString(sh, 'application/xml'); const linhas = [];
+    const idx = ref => { const m = /^([A-Z]+)/.exec(ref || ''); if (!m) return null; let n = 0; for (const ch of m[1]) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+    Array.from(doc.getElementsByTagName('row')).forEach(r => {
+      const l = []; let k = 0;
+      Array.from(r.getElementsByTagName('c')).forEach(c => {
+        const i = idx(c.getAttribute('r')); if (i !== null) k = i;
+        const t = c.getAttribute('t'); const v = c.getElementsByTagName('v')[0]; let val = '';
+        if (t === 's') val = ss[+(v && v.textContent)] ?? '';
+        else if (t === 'inlineStr') val = Array.from(c.getElementsByTagName('t')).map(x => x.textContent).join('');
+        else if (v) val = t === 'str' || t === 'b' ? v.textContent : (isNaN(+v.textContent) ? v.textContent : +v.textContent);
+        l[k++] = val;
+      });
+      linhas[(+r.getAttribute('r') || linhas.length + 1) - 1] = l;
+    });
+    return Array.from(linhas, l => (l || []).map(v => v ?? ''));
+  }
+  return { gerar, ler };
+})();
+// CSV (Excel em português usa ; e vírgula decimal)
+function lerCSV(texto) {
+  texto = texto.replace(/^﻿/, '');
+  const prim = texto.split(/\r?\n/)[0] || '';
+  const sep = (prim.match(/;/g) || []).length >= (prim.match(/,/g) || []).length ? ';' : ',';
+  const linhas = []; let l = [], c = '', q = false;
+  for (let i = 0; i < texto.length; i++) {
+    const ch = texto[i];
+    if (q) { if (ch === '"') { if (texto[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { l.push(c); c = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && texto[i + 1] === '\n') i++; l.push(c); linhas.push(l); l = []; c = ''; }
+    else c += ch;
+  }
+  if (c !== '' || l.length) { l.push(c); linhas.push(l); }
+  return linhas.filter(r => r.some(x => String(x).trim() !== ''));
+}
+async function lerPlanilha(arquivo) {
+  if (/\.xlsx$/i.test(arquivo.name)) return XLSX_MINI.ler(await arquivo.arrayBuffer());
+  if (/\.xls$/i.test(arquivo.name)) throw new Error('Formato .xls antigo: abra no Excel e salve como .xlsx ou CSV');
+  return lerCSV(await arquivo.text());
+}
+
+// =====================================================================
+// RECURSOS DO COMPUTADOR
+// =====================================================================
+
+// ---------------------------------------------------------------- histórico de alterações
+function registrar(acao, detalhe) {
+  try { store.add('historico', { quando: Date.now(), data: hoje(), quem: nomeUsuario() || 'Este aparelho', acao, detalhe: String(detalhe || '').slice(0, 400) }); } catch (e) { }
+}
+const fmtHora = ms => { try { const d = new Date(ms); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } };
+let filtroHist = '';
+function vHistorico() {
+  const H = [...state.historico].sort((a, b) => (b.quando || 0) - (a.quando || 0));
+  const pessoas = [...new Set(H.map(h => h.quem).filter(Boolean))].sort();
+  const L = filtroHist ? H.filter(h => h.quem === filtroHist) : H;
+  app.innerHTML = `<h2>🕘 Histórico de alterações</h2>
+    <p class="muted small" style="margin-top:-8px">Quem mudou o quê e quando. Mostra as últimas 500 alterações.</p>
+    <div class="chips"><button class="chip ${!filtroHist ? 'on' : ''}" data-hp="">Todos</button>${pessoas.map(p => `<button class="chip ${filtroHist === p ? 'on' : ''}" data-hp="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    ${L.length ? `<div class="tbl"><table class="t big ord hist"><thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>Detalhe</th></tr></thead><tbody>${L.slice(0, 500).map(h => `<tr><td data-v="${h.quando || 0}">${fmtHora(h.quando)}</td><td><b>${esc(h.quem || '—')}</b></td><td>${esc(h.acao || '')}</td><td class="wrap">${esc(h.detalhe || '')}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="card empty">Nenhuma alteração registrada ainda.<br><span class="small">A partir de agora, compras, eventos, estoque e contagens ficam registrados aqui.</span></div>'}`;
+  $$('[data-hp]').forEach(b => b.onclick = () => { filtroHist = b.dataset.hp; render(); });
+  ativarOrdenacao(); bindCommon();
+}
+
+// ---------------------------------------------------------------- tabelas ordenáveis (clique no título da coluna)
+function ativarOrdenacao() {
+  $$('table.t.big', app).forEach(tb => {
+    if (tb.dataset.ord) return; tb.dataset.ord = '1';
+    const ths = $$('thead th', tb);
+    ths.forEach((th, i) => {
+      th.classList.add('sortable'); th.title = 'Clique para ordenar';
+      th.onclick = () => {
+        const dir = th.dataset.dir === 'asc' ? 'desc' : 'asc';
+        ths.forEach(x => { delete x.dataset.dir; x.classList.remove('asc', 'desc'); });
+        th.dataset.dir = dir; th.classList.add(dir);
+        const corpo = $('tbody', tb);
+        $$('tr.grp', corpo).forEach(r => r.remove());   // ao ordenar, tira os separadores de mês
+        const linhas = $$('tr', corpo);
+        const val = tr => { const td = tr.children[i]; if (!td) return ''; const v = td.dataset.v; if (v !== undefined && v !== '' && !isNaN(+v)) return +v; return (v ?? td.textContent).trim().toLowerCase(); };
+        linhas.sort((a, b) => { const x = val(a), y = val(b); const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'pt-BR', { numeric: true }); return dir === 'asc' ? r : -r; });
+        linhas.forEach(l => corpo.appendChild(l));
+      };
+    });
+  });
+}
+
+// ---------------------------------------------------------------- busca geral (Ctrl+K)
+function abrirBusca() {
+  if (stack.some(s => s.busca)) return;
+  const sh = openSheet('🔍 Buscar', `<input class="search big" id="qBusca" placeholder="Item, compra, local, evento, cliente…" autocomplete="off"><div id="rBusca" class="busca"></div>
+    <p class="small muted">Dica: aperte <b>Ctrl+K</b> em qualquer tela para buscar. <b>↑ ↓</b> escolhem e <b>Enter</b> abre.</p>`, (el, s2) => {
+    const q = $('#qBusca', el), out = $('#rBusca', el); let sel = 0, itens = [];
+    const mostrar = () => {
+      const t = q.value.trim().toLowerCase(); itens = [];
+      if (t.length >= 1) {
+        state.produtos.filter(p => p.nome.toLowerCase().includes(t)).slice(0, 6).forEach(p => itens.push({ ic: '📦', tit: p.nome, sub: `Estoque: ${fmtN(p.estoque)} ${p.unidade}`, abrir: () => formProduto(p) }));
+        state.eventos.filter(e => ((e.nome || '') + ' ' + (e.cliente || '') + ' ' + (e.local || '')).toLowerCase().includes(t)).slice(0, 6).forEach(e => itens.push({ ic: '🎉', tit: e.nome || 'Evento', sub: `${fmtD(e.data)}${e.cliente ? ' · ' + e.cliente : ''}`, abrir: () => formEvento(e) }));
+        state.compras.filter(c => ((c.local || '') + ' ' + c.itens.map(i => i.nome).join(' ')).toLowerCase().includes(t)).sort((a, b) => (b.data || '').localeCompare(a.data || '')).slice(0, 6).forEach(c => itens.push({ ic: '🛒', tit: `${c.local || 'Compra'} · ${brl(c.total)}`, sub: `${fmtD(c.data)} · ${c.itens.map(i => i.nome).slice(0, 3).join(', ')}`, abrir: () => formCompra(c) }));
+      }
+      sel = Math.min(sel, Math.max(0, itens.length - 1));
+      out.innerHTML = itens.length ? itens.map((r, i) => `<button type="button" class="${i === sel ? 'on' : ''}" data-i="${i}"><span>${r.ic}</span><div><b>${esc(r.tit)}</b><small>${esc(r.sub)}</small></div></button>`).join('')
+        : (q.value.trim() ? '<div class="empty small">Nada encontrado</div>' : '');
+      $$('[data-i]', out).forEach(b => b.onclick = () => abrir(+b.dataset.i));
+    };
+    const abrir = i => { const r = itens[i]; if (!r) return; s2.close(); setTimeout(r.abrir, 60); };
+    q.oninput = () => { sel = 0; mostrar(); };
+    q.onkeydown = e => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(itens.length - 1, sel + 1); mostrar(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); mostrar(); }
+      else if (e.key === 'Enter') { e.preventDefault(); abrir(sel); }
+    };
+    setTimeout(() => q.focus(), 60);
+  });
+  sh.busca = true;
+}
+
+// ---------------------------------------------------------------- comparar preços entre locais
+function vPrecos() {
+  const dados = {};   // produtoId -> local -> {menor, ultimo, data}
+  state.compras.forEach(c => c.itens.forEach(i => {
+    if (!(i.valorUnit > 0)) return;
+    const loc = c.local || 'Sem local';
+    const d = (dados[i.produtoId] ||= { nome: prod(i.produtoId)?.nome || i.nome, un: prod(i.produtoId)?.unidade || '', locais: {} });
+    const x = d.locais[loc];
+    if (!x) d.locais[loc] = { menor: i.valorUnit, ultimo: i.valorUnit, data: c.data };
+    else { x.menor = Math.min(x.menor, i.valorUnit); if ((c.data || '') >= (x.data || '')) { x.ultimo = i.valorUnit; x.data = c.data; } }
+  }));
+  const freqLoc = {}; Object.values(dados).forEach(d => Object.keys(d.locais).forEach(l => freqLoc[l] = (freqLoc[l] || 0) + 1));
+  const locais = Object.keys(freqLoc).sort((a, b) => freqLoc[b] - freqLoc[a]).slice(0, 6);
+  const itens = Object.values(dados).filter(d => Object.keys(d.locais).length).sort(byNome);
+  let economia = 0;
+  const linhas = itens.map(d => {
+    const vals = locais.map(l => d.locais[l]?.ultimo).filter(v => v > 0);
+    const min = Math.min(...vals), max = Math.max(...vals);
+    const melhor = locais.find(l => d.locais[l]?.ultimo === min);
+    if (vals.length > 1) economia += max - min;
+    return `<tr><td><b>${esc(d.nome)}</b><div class="small muted">por ${esc(d.un)}</div></td>${locais.map(l => { const x = d.locais[l]; return x ? `<td data-v="${x.ultimo}" class="${vals.length > 1 && x.ultimo === min ? 'barato' : ''}">${brl(x.ultimo)}<div class="small muted">${fmtD(x.data)}</div></td>` : '<td data-v="999999999" class="muted">—</td>'; }).join('')}
+      <td data-v="${melhor || ''}">${vals.length > 1 ? `<b class="pos">${esc(melhor)}</b><div class="small muted">economia de ${brl(max - min)}</div>` : `<span class="muted">${esc(melhor || '')}</span>`}</td></tr>`;
+  });
+  app.innerHTML = `<h2>💲 Comparar preços</h2>
+    <p class="muted small" style="margin-top:-8px">Último preço pago em cada local, por unidade. O mais barato fica em verde.</p>
+    ${itens.length ? `<div class="tbl"><table class="t big ord"><thead><tr><th>Item</th>${locais.map(l => `<th>${esc(l)}</th>`).join('')}<th>Mais barato em</th></tr></thead><tbody>${linhas.join('')}</tbody></table></div>
+      ${economia > 0 ? `<p class="small muted">Dica: a coluna "Mais barato em" mostra quanto você economiza por unidade comprando no lugar certo.</p>` : ''}`
+      : '<div class="card empty">Ainda não há compras com preço registrado.<br><span class="small">Registre compras em lugares diferentes para comparar.</span></div>'}`;
+  ativarOrdenacao(); bindCommon();
+}
+
+// ---------------------------------------------------------------- calendário de eventos
+let modoEv = 'lista', calMes = hoje().slice(0, 7);
+function calendarioHTML() {
+  const [y, m] = calMes.split('-').map(Number);
+  const ini = new Date(y, m - 1, 1), dias = new Date(y, m, 0).getDate(), pula = ini.getDay();
+  const porDia = {}; state.eventos.forEach(e => { if ((e.data || '').startsWith(calMes)) (porDia[+e.data.slice(8, 10)] ||= []).push(e); });
+  const nomesMes = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  let cel = ''; for (let i = 0; i < pula; i++) cel += '<div class="cd vazio"></div>';
+  for (let d = 1; d <= dias; d++) {
+    const iso = `${calMes}-${String(d).padStart(2, '0')}`;
+    cel += `<div class="cd ${iso === hoje() ? 'hoje' : ''}" data-dia="${iso}"><span class="n">${d}</span>${(porDia[d] || []).map(e => { const st = STATUS[e.status] || STATUS.orcamento; return `<button type="button" class="ce ${eventoPendente(e) ? 'orc' : st[1]}" data-ev="${e.id}" title="${esc(e.nome || 'Evento')}">${esc(e.nome || 'Evento')}</button>`; }).join('')}</div>`;
+  }
+  return `<div class="cal"><div class="calhd"><button class="btn sec sm" data-cm="-1">‹</button><b>${nomesMes[m - 1]} ${y}</b><button class="btn sec sm" data-cm="1">›</button><button class="btn sec sm" data-cm="0">Hoje</button></div>
+    <div class="calg">${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(d => `<div class="cw">${d}</div>`).join('')}${cel}</div>
+    <p class="small muted">Clique num evento para abrir, ou num dia vazio para criar um evento nesse dia.</p></div>`;
+}
+function bindCalendario() {
+  $$('[data-cm]', app).forEach(b => b.onclick = () => {
+    const d = +b.dataset.cm;
+    if (!d) calMes = hoje().slice(0, 7); else { const [y, m] = calMes.split('-').map(Number); const n = new Date(y, m - 1 + d, 1); calMes = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0'); }
+    render();
+  });
+  $$('.cd[data-dia]', app).forEach(c => c.onclick = e => { if (e.target.closest('[data-ev]')) return; formEvento(null, { data: c.dataset.dia }); });
+}
+
+// ---------------------------------------------------------------- contagem de estoque (inventário)
+function vContagem() {
+  const P = [...state.produtos].sort((a, b) => (a.categoria === b.categoria ? byNome(a, b) : a.categoria === 'bebida' ? -1 : 1));
+  app.innerHTML = `<h2>📋 Contagem de estoque</h2>
+    <p class="muted small" style="margin-top:-8px">Conte o que tem de verdade e digite na coluna "Contado". Deixe vazio o que não contou. No fim, toque em "Aplicar ajustes".</p>
+    ${P.length ? `<div class="tbl"><table class="t big cont"><thead><tr><th>Item</th><th>No sistema</th><th>Contado</th><th>Diferença</th></tr></thead><tbody>
+      ${P.map(p => `<tr data-cp="${p.id}"><td><b>${esc(p.nome)}</b> <span class="tag ${p.categoria === 'bebida' ? 'beb' : 'comp'}">${p.categoria === 'bebida' ? 'Bebida' : 'Componente'}</span></td><td>${fmtN(p.estoque)} ${esc(p.unidade)}</td>
+        <td><input class="cnt" inputmode="decimal" placeholder="—"> <span class="small muted">${esc(p.unidade)}</span></td><td class="dif muted">—</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="btns"><button class="btn" id="aplicarCont">Aplicar ajustes</button><a class="btn sec" href="#estoque" style="text-decoration:none">Cancelar</a><span class="small muted" id="resCont" style="align-self:center"></span></div>`
+      : '<div class="card empty">Nenhum item cadastrado para contar.</div>'}`;
+  const calc = () => {
+    let n = 0;
+    $$('tr[data-cp]', app).forEach(tr => {
+      const p = prod(tr.dataset.cp), v = $('.cnt', tr).value.trim(), td = $('.dif', tr);
+      if (!p || v === '') { td.textContent = '—'; td.className = 'dif muted'; return; }
+      const d = r3(num(v) - (p.estoque || 0)); if (d) n++;
+      td.textContent = d === 0 ? 'certo ✔' : (d > 0 ? '+' : '') + fmtN(d) + ' ' + p.unidade;
+      td.className = 'dif ' + (d === 0 ? 'pos' : 'neg');
+    });
+    const r = $('#resCont'); if (r) r.textContent = n ? n + ' item(ns) com diferença' : '';
+  };
+  $$('.cnt', app).forEach((i, k, todos) => { i.oninput = calc; i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); (todos[k + 1] || i).focus(); } }; });
+  const ap = $('#aplicarCont'); if (ap) ap.onclick = () => {
+    const aj = [];
+    $$('tr[data-cp]', app).forEach(tr => { const p = prod(tr.dataset.cp), v = $('.cnt', tr).value.trim(); if (p && v !== '') { const d = r3(num(v) - (p.estoque || 0)); if (d) aj.push({ p, d, antes: p.estoque || 0, novo: num(v) }); } });
+    if (!aj.length) return toast('Nenhuma diferença para ajustar');
+    if (!confirm('Ajustar ' + aj.length + ' item(ns)?\n\n' + aj.map(a => `${a.p.nome}: ${fmtN(a.p.estoque)} → ${fmtN(a.novo)}`).join('\n'))) return;
+    store.batch(() => {
+      aj.forEach(a => store.inc('produtos', a.p.id, 'estoque', a.d));
+      registrar('Contagem de estoque', aj.map(a => `${a.p.nome}: ${fmtN(a.antes)} → ${fmtN(a.novo)}`).join('; '));
+    });
+    toast('Estoque ajustado ✔'); navTo('estoque');
+  };
+  bindCommon();
+}
+
+// ---------------------------------------------------------------- importar planilha
+const normaliz = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+const achaCol = (cab, nomes) => cab.findIndex(c => nomes.some(n => normaliz(c).startsWith(n)));
+function abrirImportar(tipo) {
+  const modelo = tipo === 'compras'
+    ? [['Data', 'Local', 'Item', 'Quantidade', 'Preço unitário', 'Tipo', 'Unidade'], ['04/12/2026', 'Atacadão', 'Vodka Smirnoff', 6, 33.5, 'Bebida', 'garrafa'], ['04/12/2026', 'Atacadão', 'Gelo', 50, 2.5, 'Componente', 'kg']]
+    : [['Item', 'Tipo', 'Unidade', 'Quantidade', 'Custo por unidade', 'Avisar quando tiver', 'Volume ml'], ['Vodka Smirnoff', 'Bebida', 'garrafa', 12, 33.5, 4, 998], ['Gelo', 'Componente', 'kg', 50, 2.5, 20, '']];
+  openSheet(tipo === 'compras' ? '📥 Importar compras' : '📥 Importar estoque', `
+    <p class="small muted" style="margin-top:-6px">Use uma planilha do Excel (.xlsx) ou CSV. A primeira linha precisa ter os títulos das colunas, como no modelo.</p>
+    <div class="btns" style="margin-top:0"><button class="btn sec sm" id="impModelo">⬇️ Baixar planilha modelo</button></div>
+    <label class="f" style="margin-top:12px">Escolha a planilha<input type="file" id="impArq" accept=".xlsx,.csv,.txt"></label>
+    ${tipo === 'estoque' ? `<div class="f">Se o item já existir<div class="seg sm" id="impModo"><button type="button" class="on" data-m="subst">Trocar a quantidade</button><button type="button" data-m="somar">Somar à quantidade</button></div></div>` : ''}
+    <div id="impPrev"></div>
+    <div class="sfoot"><span class="small muted" id="impInfo">Nenhuma planilha escolhida</span><button class="btn big" id="impOk" disabled>Importar</button></div>`, (el, sh) => {
+    let modo = 'subst', linhas = null;
+    $$('#impModo [data-m]', el).forEach(b => b.onclick = () => { modo = b.dataset.m; $$('#impModo [data-m]', el).forEach(x => x.classList.toggle('on', x === b)); });
+    $('#impModelo', el).onclick = () => baixarBlob(XLSX_MINI.gerar([{ nome: 'Modelo', colunas: modelo[0].map(t => ({ titulo: t, largura: 20 })), linhas: modelo.slice(1) }]), `modelo-${tipo}.xlsx`);
+    $('#impArq', el).onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      try {
+        const rows = await lerPlanilha(f); if (rows.length < 2) throw new Error('A planilha está vazia');
+        const cab = rows[0];
+        if (tipo === 'estoque') {
+          const ci = { nome: achaCol(cab, ['item', 'nome', 'produto']), tipo: achaCol(cab, ['tipo', 'categ']), un: achaCol(cab, ['unid']), qtd: achaCol(cab, ['quant', 'estoque', 'qtd']), custo: achaCol(cab, ['custo', 'preco', 'valor']), min: achaCol(cab, ['avisar', 'minimo', 'min']), ml: achaCol(cab, ['volume', 'ml']) };
+          if (ci.nome < 0) throw new Error('Não achei a coluna "Item" (nome do item)');
+          linhas = rows.slice(1).map(r => ({ nome: String(r[ci.nome] || '').trim(), categoria: /bebi/i.test(r[ci.tipo] || '') ? 'bebida' : (ci.tipo >= 0 && String(r[ci.tipo]).trim() ? 'componente' : null), unidade: ci.un >= 0 ? String(r[ci.un] || '').trim() : '', qtd: ci.qtd >= 0 ? num(r[ci.qtd]) : null, custo: ci.custo >= 0 ? num(r[ci.custo]) : null, min: ci.min >= 0 ? num(r[ci.min]) : null, ml: ci.ml >= 0 ? num(r[ci.ml]) : null })).filter(l => l.nome);
+          $('#impPrev', el).innerHTML = `<h3>Prévia (${linhas.length} itens)</h3><div class="tbl"><table class="t"><tr><th>Item</th><th>Tipo</th><th>Qtd</th><th>Custo</th><th></th></tr>${linhas.slice(0, 50).map(l => { const ex = state.produtos.find(p => p.nome.toLowerCase() === l.nome.toLowerCase()); return `<tr><td>${esc(l.nome)}</td><td>${l.categoria === 'bebida' ? 'Bebida' : l.categoria ? 'Componente' : '—'}</td><td>${l.qtd ?? '—'} ${esc(l.unidade)}</td><td>${l.custo ? money(l.custo) : '—'}</td><td>${ex ? '<span class="tag conf">já existe</span>' : '<span class="tag ok">novo</span>'}</td></tr>`; }).join('')}</table></div>`;
+        } else {
+          const ci = { data: achaCol(cab, ['data', 'dia']), local: achaCol(cab, ['local', 'loja', 'onde']), nome: achaCol(cab, ['item', 'nome', 'produto']), qtd: achaCol(cab, ['quant', 'qtd']), preco: achaCol(cab, ['preco', 'valor', 'custo']), tipo: achaCol(cab, ['tipo', 'categ']), un: achaCol(cab, ['unid']) };
+          if (ci.nome < 0 || ci.qtd < 0) throw new Error('Preciso das colunas "Item" e "Quantidade"');
+          const data = v => { if (typeof v === 'number') { const d = new Date(Date.UTC(1899, 11, 30) + v * 864e5); return d.toISOString().slice(0, 10); } const s = String(v || '').trim(); let m = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s); if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s); return m ? m[0] : hoje(); };
+          linhas = rows.slice(1).map(r => ({ data: ci.data >= 0 ? data(r[ci.data]) : hoje(), local: ci.local >= 0 ? String(r[ci.local] || '').trim() : '', nome: String(r[ci.nome] || '').trim(), qtd: num(r[ci.qtd]), preco: ci.preco >= 0 ? num(r[ci.preco]) : 0, categoria: /bebi/i.test(r[ci.tipo] || '') ? 'bebida' : 'componente', unidade: ci.un >= 0 ? String(r[ci.un] || '').trim() : '' })).filter(l => l.nome && l.qtd > 0);
+          const grupos = new Set(linhas.map(l => l.data + '|' + l.local.toLowerCase()));
+          $('#impPrev', el).innerHTML = `<h3>Prévia: ${linhas.length} linhas em ${grupos.size} compra(s)</h3><div class="tbl"><table class="t"><tr><th>Data</th><th>Local</th><th>Item</th><th>Qtd</th><th>Preço</th></tr>${linhas.slice(0, 50).map(l => `<tr><td>${fmtD(l.data)}</td><td>${esc(l.local || '—')}</td><td>${esc(l.nome)}</td><td>${fmtN(l.qtd)}</td><td>${money(l.preco)}</td></tr>`).join('')}</table></div>`;
+        }
+        $('#impInfo', el).textContent = linhas.length + ' linha(s) prontas'; $('#impOk', el).disabled = !linhas.length;
+      } catch (err) { linhas = null; $('#impPrev', el).innerHTML = `<div class="note">❗ ${esc(err.message)}</div>`; $('#impOk', el).disabled = true; }
+    };
+    $('#impOk', el).onclick = () => {
+      if (!linhas || !linhas.length) return;
+      const porNome = n => state.produtos.find(p => p.nome.toLowerCase() === n.toLowerCase());
+      if (tipo === 'estoque') {
+        let novos = 0, atual = 0;
+        store.batch(() => {
+          linhas.forEach(l => {
+            const ex = porNome(l.nome);
+            if (ex) {
+              const patch = {}; if (l.custo) patch.custoMedio = l.custo; if (l.min !== null && l.min !== undefined) patch.minimo = l.min; if (l.ml) patch.volumeMl = l.ml;
+              if (Object.keys(patch).length) store.update('produtos', ex.id, patch);
+              if (l.qtd !== null) store.inc('produtos', ex.id, 'estoque', modo === 'somar' ? l.qtd : r3(l.qtd - (ex.estoque || 0)));
+              atual++;
+            } else {
+              const cat = l.categoria || 'componente';
+              store.add('produtos', { nome: l.nome, categoria: cat, unidade: l.unidade || (cat === 'bebida' ? 'garrafa' : 'un'), volumeMl: l.ml || 0, estoque: l.qtd || 0, custoMedio: l.custo || 0, minimo: l.min || 0, criadoEm: Date.now() });
+              novos++;
+            }
+          });
+          registrar('Importou estoque', `${novos} novo(s), ${atual} atualizado(s)`);
+        });
+        toast(`Importado: ${novos} novo(s), ${atual} atualizado(s)`);
+      } else {
+        // cria os itens que faltam e agrupa as linhas em compras (mesma data e local)
+        const ids = {};
+        store.batch(() => linhas.forEach(l => {
+          const k = l.nome.toLowerCase(); if (ids[k] || porNome(l.nome)) return;
+          ids[k] = store.add('produtos', { nome: l.nome, categoria: l.categoria, unidade: l.unidade || (l.categoria === 'bebida' ? 'garrafa' : 'un'), volumeMl: 0, estoque: 0, custoMedio: 0, minimo: 0, criadoEm: Date.now() });
+        }));
+        const grupos = {};
+        linhas.forEach(l => { const g = (grupos[l.data + '|' + l.local.toLowerCase()] ||= { data: l.data, local: l.local, itens: [] }); const p = porNome(l.nome); g.itens.push({ produtoId: p ? p.id : ids[l.nome.toLowerCase()], nome: l.nome, qtd: r3(l.qtd), valorUnit: r3(l.preco) }); });
+        Object.values(grupos).forEach(g => salvarCompra(null, { data: g.data, local: g.local, itens: g.itens, total: r2(g.itens.reduce((s, i) => s + i.qtd * i.valorUnit, 0)), obs: 'Importada de planilha', criadoEm: Date.now(), por: nomeUsuario() }, true));
+        registrar('Importou compras', `${Object.keys(grupos).length} compra(s), ${linhas.length} linha(s)`);
+        toast(`${Object.keys(grupos).length} compra(s) importada(s)`);
+      }
+      sh.close();
+    };
+  });
+}
+
+// ---------------------------------------------------------------- exportar para Excel (.xlsx)
+function baixarBlob(blob, nome) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nome;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function exportarExcel(qual) {
+  const abas = [];
+  if (qual === 'tudo' || qual === 'estoque') {
+    const P = [...state.produtos].sort(byNome);
+    abas.push({ nome: 'Estoque', colunas: [{ titulo: 'Item', largura: 32 }, { titulo: 'Tipo', largura: 14 }, { titulo: 'Unidade', largura: 11 }, { titulo: 'Em estoque', tipo: 'numero', largura: 12 }, { titulo: 'Avisar quando tiver', tipo: 'numero', largura: 18 }, { titulo: 'Custo por unidade', tipo: 'dinheiro', largura: 18 }, { titulo: 'Valor em estoque', tipo: 'dinheiro', largura: 18 }, { titulo: 'Último local', largura: 20 }],
+      linhas: P.map(p => [p.nome, p.categoria === 'bebida' ? 'Bebida' : 'Componente', p.unidade, r3(p.estoque || 0), p.minimo || 0, r2(p.custoMedio || 0), r2(Math.max(0, p.estoque || 0) * (p.custoMedio || 0)), p.ultimoLocal || '']),
+      total: ['TOTAL', '', '', '', '', '', r2(P.reduce((s, p) => s + Math.max(0, p.estoque || 0) * (p.custoMedio || 0), 0)), ''] });
+  }
+  if (qual === 'tudo' || qual === 'compras') {
+    const L = []; let t = 0;
+    [...state.compras].sort((a, b) => (a.data || '').localeCompare(b.data || '')).forEach(c => c.itens.forEach(i => { const sub = r2(i.qtd * i.valorUnit); t += sub; L.push([c.data, c.local || '', i.nome, prod(i.produtoId)?.categoria === 'bebida' ? 'Bebida' : 'Componente', r3(i.qtd), prod(i.produtoId)?.unidade || '', r2(i.valorUnit), sub, c.por || '']); }));
+    abas.push({ nome: 'Compras', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Local', largura: 22 }, { titulo: 'Item', largura: 30 }, { titulo: 'Tipo', largura: 13 }, { titulo: 'Quantidade', tipo: 'numero', largura: 12 }, { titulo: 'Unidade', largura: 10 }, { titulo: 'Preço unitário', tipo: 'dinheiro', largura: 15 }, { titulo: 'Subtotal', tipo: 'dinheiro', largura: 14 }, { titulo: 'Lançado por', largura: 16 }], linhas: L, total: ['', '', 'TOTAL', '', '', '', '', r2(t), ''] });
+  }
+  if (qual === 'tudo' || qual === 'eventos') {
+    const E = [...state.eventos].sort((a, b) => (a.data || '').localeCompare(b.data || ''));
+    const tot = [0, 0, 0, 0, 0];
+    const L = E.map(e => { const v = [Number(e.preco) || 0, r2(custoItens(e)), r2(somaGastos(e.id)), Number(e.outrosCustos) || 0, r2(lucroEvento(e))]; v.forEach((x, i) => tot[i] += x); return [e.data, e.nome || '', e.cliente || '', e.convidados || 0, e.horas || 0, (STATUS[e.status] || STATUS.orcamento)[0], ...v]; });
+    abas.push({ nome: 'Eventos', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Evento', largura: 30 }, { titulo: 'Cliente', largura: 20 }, { titulo: 'Convidados', tipo: 'numero', largura: 12 }, { titulo: 'Horas', tipo: 'numero', largura: 8 }, { titulo: 'Situação', largura: 13 }, { titulo: 'Valor cobrado', tipo: 'dinheiro', largura: 15 }, { titulo: 'Custo itens', tipo: 'dinheiro', largura: 14 }, { titulo: 'Gasto rápido', tipo: 'dinheiro', largura: 14 }, { titulo: 'Outros custos', tipo: 'dinheiro', largura: 14 }, { titulo: 'Lucro', tipo: 'dinheiro', largura: 14 }], linhas: L, total: ['', 'TOTAL', '', '', '', '', ...tot.map(r2)] });
+  }
+  if (qual === 'tudo') {
+    abas.push({ nome: 'Gasto rápido', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Evento', largura: 28 }, { titulo: 'O que saiu', largura: 34 }, { titulo: 'Custo', tipo: 'dinheiro', largura: 12 }, { titulo: 'Anotado por', largura: 16 }],
+      linhas: [...state.gastos].sort((a, b) => (a.data || '').localeCompare(b.data || '')).map(g => [g.data, state.eventos.find(e => e.id === g.eventoId)?.nome || '', descreveConsumo(g), r2(custoConsumo(g)), g.por || '']) });
+  }
+  baixarBlob(XLSX_MINI.gerar(abas), `gestao-wmix-${qual}-${hoje()}.xlsx`);
+  toast('Planilha gerada ✔');
+}
+
+// ---------------------------------------------------------------- imprimir / salvar PDF
+let logoDataURL = '';
+fetch('icons/icon-192.png').then(r => r.blob()).then(b => new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result); f.readAsDataURL(b); })).then(u => logoDataURL = u).catch(() => { });
+function documentoHTML(titulo, corpo) {
+  return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(titulo)}</title><style>
+    @page{size:A4;margin:16mm 14mm}*{box-sizing:border-box}body{font:12.5px/1.45 "Segoe UI",Arial,sans-serif;color:#1b1f2a;margin:0}
+    .cab{display:flex;align-items:center;gap:14px;border-bottom:3px solid #e0a526;padding-bottom:12px;margin-bottom:18px}.cab img{width:54px;height:54px;border-radius:12px}
+    .cab h1{margin:0;font-size:22px}.cab .sub{color:#6b7280}.cab .dir{margin-left:auto;text-align:right;color:#6b7280;font-size:11.5px}
+    h2{font-size:15px;margin:18px 0 8px;color:#1f2a44;border-bottom:1px solid #e5e7eb;padding-bottom:4px}
+    table{width:100%;border-collapse:collapse}th,td{padding:7px 8px;border-bottom:1px solid #e5e7eb;text-align:left;white-space:nowrap}th{background:#f4f5f7;font-size:11px;text-transform:uppercase;letter-spacing:.03em}
+    td.r,th.r{text-align:right}.tot td{font-weight:700;border-top:2px solid #1f2a44}
+    .box{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:8px 0}.box div{background:#f4f5f7;border-radius:8px;padding:10px 12px}.box b{display:block;font-size:17px}.box span{color:#6b7280;font-size:11px}
+    .preco{background:#1f2a44;color:#fff;border-radius:10px;padding:16px 18px;display:flex;justify-content:space-between;align-items:center;margin:16px 0}.preco b{font-size:24px}
+    .chk{width:14px;height:14px;border:1.5px solid #1f2a44;border-radius:3px;display:inline-block}
+    .rod{margin-top:26px;color:#6b7280;font-size:11px;border-top:1px solid #e5e7eb;padding-top:8px}
+    ul{margin:6px 0;padding-left:18px}li{margin:3px 0}
+  </style></head><body>
+  <div class="cab">${logoDataURL ? `<img src="${logoDataURL}">` : ''}<div><h1>${esc(window.APP_NOME || 'Gestão WMix')}</h1><div class="sub">${esc(titulo)}</div></div><div class="dir">Emitido em ${new Date().toLocaleDateString('pt-BR')}</div></div>
+  ${corpo}</body></html>`;
+}
+async function imprimirOuPDF(html, nomeArquivo) {
+  if (window.WMIX_DESKTOP && window.WMIX_DESKTOP.salvarPDF) {
+    try { const r = await window.WMIX_DESKTOP.salvarPDF(html, nomeArquivo); if (r) toast('PDF salvo ✔'); return; } catch (e) { toast('Não foi possível gerar o PDF'); return; }
+  }
+  const fr = document.createElement('iframe'); fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(fr);
+  fr.contentDocument.open(); fr.contentDocument.write(html); fr.contentDocument.close();
+  setTimeout(() => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { } setTimeout(() => fr.remove(), 2000); }, 400);
+}
+// proposta para o cliente a partir do orçamento
+function gerarProposta(r, o) {
+  openSheet('📄 Proposta para o cliente', `
+    <form id="fprop">
+      <div class="two"><label class="f">Cliente<input name="cliente" placeholder="Nome do cliente"></label><label class="f">Evento<input name="evento" placeholder="Ex.: Casamento"></label></div>
+      <div class="two"><label class="f">Data do evento<input type="date" name="data"></label><label class="f">Local<input name="local"></label></div>
+      <div class="two"><label class="f">Valor da proposta (R$)<input name="valor" inputmode="decimal" value="${inNum(Math.round(r.preco))}"></label><label class="f">Proposta válida por (dias)<input name="validade" inputmode="numeric" value="15"></label></div>
+      <label class="f">Observações para o cliente<textarea name="obs" rows="3" placeholder="Ex.: inclui 2 bartenders, gelo e copos. Pagamento: 50% na reserva."></textarea></label>
+      <p class="small muted">O PDF não mostra seus custos nem a margem, só o que o cliente precisa ver.</p>
+      <div class="sfoot"><span class="small muted">${o.convidados} convidados · ${fmtN(o.horas)} h</span><button class="btn big">📄 Gerar PDF</button></div>
+    </form>`, (el, sh) => {
+    const f = $('#fprop', el);
+    f.onsubmit = e => {
+      e.preventDefault();
+      const valor = num(f.valor.value) || r.preco, pp = o.convidados ? valor / o.convidados : 0;
+      const beb = (o.mix || []).map(m => prod(m.produtoId)).filter(Boolean).map(p => p.nome);
+      const comp = r.lista.filter(l => l.p.categoria === 'componente').map(l => l.p.nome);
+      const corpo = `
+        <div class="box"><div><span>Cliente</span><b>${esc(f.cliente.value || '—')}</b></div><div><span>Evento</span><b>${esc(f.evento.value || 'Open bar')}</b></div><div><span>Data</span><b>${f.data.value ? fmtD(f.data.value) : 'a definir'}</b></div></div>
+        <div class="box"><div><span>Convidados</span><b>${o.convidados}</b></div><div><span>Duração</span><b>${fmtN(o.horas)} horas</b></div><div><span>Local</span><b>${esc(f.local.value || '—')}</b></div></div>
+        <h2>O que está incluso</h2>
+        <ul>${beb.length ? `<li><b>Bebidas:</b> ${beb.map(esc).join(', ')}</li>` : ''}${comp.length ? `<li><b>Itens:</b> ${comp.map(esc).join(', ')}</li>` : ''}<li>Serviço de open bar durante ${fmtN(o.horas)} horas para ${o.convidados} convidados</li></ul>
+        <div class="preco"><div>Valor total<br><span style="opacity:.8;font-size:12px">${brl(pp)} por convidado</span></div><b>${brl(valor)}</b></div>
+        ${f.obs.value.trim() ? `<h2>Observações</h2><p>${esc(f.obs.value).replace(/\n/g, '<br>')}</p>` : ''}
+        <div class="rod">Proposta válida por ${num(f.validade.value) || 15} dias a partir de ${new Date().toLocaleDateString('pt-BR')}.</div>`;
+      imprimirOuPDF(documentoHTML('Proposta de open bar', corpo), `proposta-${normaliz(f.cliente.value) || 'cliente'}-${hoje()}.pdf`);
+      registrar('Gerou proposta', `${f.cliente.value || 'cliente'} · ${brl(valor)}`);
+      sh.close();
+    };
+  });
+}
+// lista de compras: o que falta, agrupado pela loja mais barata
+function melhorLocal(pid) {
+  let melhor = null;
+  state.compras.forEach(c => c.itens.forEach(i => { if (i.produtoId === pid && i.valorUnit > 0 && (!melhor || i.valorUnit < melhor.v)) melhor = { local: c.local || 'Sem local', v: i.valorUnit }; }));
+  return melhor;
+}
+function imprimirListaCompras(faltando, titulo) {
+  if (!faltando.length) return toast('Não falta nada: tudo já está em estoque 👍');
+  const grupos = {};
+  faltando.forEach(l => { const m = melhorLocal(l.p.id); const k = m ? m.local : 'Sem preço registrado'; (grupos[k] ||= []).push({ ...l, preco: m ? m.v : (l.p.custoMedio || 0) }); });
+  let total = 0;
+  const corpo = `<p>${esc(titulo)}</p>` + Object.entries(grupos).sort((a, b) => b[1].length - a[1].length).map(([loja, ls]) => {
+    const sub = ls.reduce((s, l) => s + l.falta * l.preco, 0); total += sub;
+    return `<h2>🛒 ${esc(loja)}</h2><table><tr><th style="width:24px"></th><th>Item</th><th class="r">Quantidade</th><th class="r">Preço aprox.</th><th class="r">Subtotal</th></tr>
+      ${ls.map(l => `<tr><td><span class="chk"></span></td><td>${esc(l.p.nome)}</td><td class="r">${fmtN(l.falta)} ${esc(l.p.unidade)}</td><td class="r">${brl(l.preco)}</td><td class="r">${brl(l.falta * l.preco)}</td></tr>`).join('')}
+      <tr class="tot"><td></td><td>Subtotal</td><td></td><td></td><td class="r">${brl(sub)}</td></tr></table>`;
+  }).join('') + `<div class="preco"><div>Total estimado da lista</div><b>${brl(total)}</b></div><div class="rod">Cada item está na loja onde foi comprado mais barato. Os preços são do histórico de compras e podem ter mudado.</div>`;
+  imprimirOuPDF(documentoHTML('Lista de compras', corpo), `lista-de-compras-${hoje()}.pdf`);
+}
+
+// ---------------------------------------------------------------- backup automático (programa do Windows)
+async function backupAgora(manual) {
+  const D = window.WMIX_DESKTOP; if (!D || !D.backup) return;
+  try {
+    const dados = JSON.stringify({ versao: 2, app: 'Gestão WMix', criadoEm: new Date().toISOString(), produtos: state.produtos, compras: state.compras, eventos: state.eventos, gastos: state.gastos, config: state.config });
+    const r = await D.backup(dados);
+    try { localStorage.setItem('gestao_ult_backup', String(Date.now())); } catch (e) { }
+    if (manual) toast('Backup salvo ✔ (' + r.arquivo + ')');
+    if (tab === 'config') render();
+  } catch (e) { if (manual) toast('Não foi possível salvar o backup'); }
+}
+function backupAuto() {
+  if (!NO_PC || !window.WMIX_DESKTOP?.backup) return;
+  let ult = 0; try { ult = +localStorage.getItem('gestao_ult_backup') || 0; } catch (e) { }
+  if (Date.now() - ult < 7 * 864e5) return;   // uma vez por semana
+  if (!state.ready || (!state.produtos.length && !state.compras.length)) return;
+  backupAgora(false);
+}
+
+// Modo computador: programa do Windows sempre; no navegador, quando a tela é larga
+function aplicarModoPC() {
+  const pc = NO_PC || window.innerWidth >= 1100;
+  if (pc === ehPC()) return false;
+  document.body.classList.toggle('pc', pc);
+  return true;
+}
+aplicarModoPC();
+// menu lateral retrátil (lembra a escolha)
+try { if (localStorage.getItem('gestao_menu_min') === '1') document.body.classList.add('side-min'); } catch (e) { }
+function alternarMenu() {
+  const min = document.body.classList.toggle('side-min');
+  try { localStorage.setItem('gestao_menu_min', min ? '1' : '0'); } catch (e) { }
+}
+$('#btnSide').onclick = alternarMenu;
+$('#btnBusca').onclick = () => abrirBusca();
+if (window.WMIX_DESKTOP && window.WMIX_DESKTOP.aoZoom) window.WMIX_DESKTOP.aoZoom(v => toast('Zoom: ' + Math.round(v * 100) + '%'));
+let resizeT; window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (aplicarModoPC()) render(); }, 150); });
+$$('#side [data-sact]').forEach(b => b.onclick = () => { const a = b.dataset.sact; if (a === 'gastoRapido') gastoRapido(); else if (a === 'novaCompra') formCompra(null); else if (a === 'novoEvento') formEvento(null); });
+// Atalhos de teclado (computador): Esc fecha, Ctrl+S salva, Alt+1…6 troca de tela
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    const lista = $$('.acl').find(l => !l.hidden);
+    if (lista) { lista.hidden = true; return; }
+    if (stack.length) { e.preventDefault(); stack[stack.length - 1].close(); }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B') && ehPC()) { e.preventDefault(); alternarMenu(); return; }
+  if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+    const f = stack.length ? $('form', stack[stack.length - 1].el) : null;
+    if (f) { e.preventDefault(); if (f.requestSubmit) f.requestSubmit(); else f.dispatchEvent(new Event('submit', { cancelable: true })); }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K') && ehPC() && !document.body.classList.contains('auth-mode')) { e.preventDefault(); abrirBusca(); return; }
+  if (e.altKey && /^[1-8]$/.test(e.key) && !stack.length && !document.body.classList.contains('auth-mode')) {
+    e.preventDefault(); navTo(['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'relatorios', 'precos', 'historico'][+e.key - 1]);
+  }
+});
+
 // histórico inicial: Início embaixo, a aba aberta por cima (o voltar leva ao Início)
 (function () {
   const h = (location.hash || '#inicio').slice(1);

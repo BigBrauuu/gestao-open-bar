@@ -112,6 +112,10 @@ O próprio GitHub monta o APK, de graça. A receita está em `.github/workflows/
 
 **No PC (Windows):** em Releases, baixe o **GestaoWMix-Setup.exe** e abra. Ele instala sozinho e cria atalhos na Área de Trabalho e no Menu Iniciar. Na primeira vez, o Windows pode mostrar "O Windows protegeu o computador": clique em **Mais informações → Executar assim mesmo** (isso aparece porque o programa não tem certificado pago). As próximas versões são avisadas dentro do programa.
 
+**Só no programa do computador:** importar e exportar planilhas do Excel, proposta em PDF para o cliente, lista de compras para imprimir, comparar preços, calendário, busca (Ctrl+K), contagem de estoque, histórico de alterações, tela cheia (F11) e zoom (Ctrl + / Ctrl − / Ctrl 0).
+
+**Backup:** uma vez por semana o programa salva uma cópia dos dados em *Documentos › Gestão WMix › Backups*. Ficam só os 2 backups mais recentes; os antigos são apagados sozinhos. Em Configurações tem "Fazer backup agora" e "Abrir a pasta".
+
 ---
 
 ## Dicas de uso

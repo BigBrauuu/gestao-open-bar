@@ -22,6 +22,7 @@ create table if not exists public.produtos (id text primary key, data jsonb not 
 create table if not exists public.compras (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.eventos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.gastos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.historico (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.config (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 
 -- Corrige tabelas que ja existiam com estrutura diferente (acrescenta colunas que faltam)
@@ -30,7 +31,7 @@ declare
 t text;
 tipo text;
 begin
-foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'config'] loop
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'historico', 'config'] loop
 -- cria a tabela se ainda nao existir
 execute format('create table if not exists public.%I (id text primary key, data jsonb not null default ''{}''::jsonb, atualizado_em timestamptz not null default now())', t);
 -- colunas que o app precisa
@@ -95,17 +96,20 @@ alter table public.produtos enable row level security;
 alter table public.compras enable row level security;
 alter table public.eventos enable row level security;
 alter table public.gastos enable row level security;
+alter table public.historico enable row level security;
 alter table public.config enable row level security;
 
 drop policy if exists equipe on public.produtos;
 drop policy if exists equipe on public.compras;
 drop policy if exists equipe on public.eventos;
 drop policy if exists equipe on public.gastos;
+drop policy if exists equipe on public.historico;
 drop policy if exists equipe on public.config;
 create policy equipe on public.produtos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.compras for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.eventos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.gastos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.historico for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.config for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 
 -- Permissoes das tabelas para quem fez login
@@ -114,15 +118,16 @@ grant select, insert, update, delete on public.produtos to authenticated;
 grant select, insert, update, delete on public.compras to authenticated;
 grant select, insert, update, delete on public.eventos to authenticated;
 grant select, insert, update, delete on public.gastos to authenticated;
+grant select, insert, update, delete on public.historico to authenticated;
 grant select, insert, update, delete on public.config to authenticated;
-revoke all on public.produtos, public.compras, public.eventos, public.gastos, public.config from anon;
+revoke all on public.produtos, public.compras, public.eventos, public.gastos, public.historico, public.config from anon;
 
 -- Grava ou atualiza so os campos enviados
 create or replace function public.mesclar(p_tabela text, p_id text, p_patch jsonb)
 returns jsonb language plpgsql security invoker set search_path = public as $$
 declare r jsonb;
 begin
-if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'config') then
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'historico', 'config') then
 raise exception 'tabela invalida: %', p_tabela;
 end if;
 execute format('insert into %I as t (id, data) values ($1, $2) on conflict (id) do update set data = t.data || excluded.data, atualizado_em = now() returning data', p_tabela)
@@ -135,7 +140,7 @@ create or replace function public.ajustar_campo(p_tabela text, p_id text, p_camp
 returns jsonb language plpgsql security invoker set search_path = public as $$
 declare r jsonb;
 begin
-if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos') then
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'historico') then
 raise exception 'tabela invalida: %', p_tabela;
 end if;
 if p_campo !~ '^[A-Za-z_]+$' then
@@ -155,7 +160,7 @@ grant execute on function public.ajustar_campo(text, text, text, numeric) to aut
 do $$
 declare t text;
 begin
-foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'config'] loop
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'historico', 'config'] loop
 if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
 execute format('alter publication supabase_realtime add table public.%I', t);
 end if;

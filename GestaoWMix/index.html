@@ -199,7 +199,7 @@ details.tec{margin-top:10px;font-size:12.5px;color:var(--muted)}details.tec summ
 .col{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;border:0;background:none;padding:0;cursor:pointer;color:var(--muted);position:relative}
 .col i{display:block;background:var(--barfill);border-radius:4px 4px 0 0;min-height:0;opacity:.85}
 .col.sel i,.col:hover i{opacity:1;outline:2px solid var(--acc)}
-.col .cv{font-size:10.5px;color:var(--ink);text-align:center;white-space:nowrap;margin-bottom:3px}
+.col .cv{min-height:15px;font-size:10.5px;color:var(--ink);text-align:center;white-space:nowrap;margin-bottom:3px}
 .col .cl{font-size:10.5px;margin-top:5px;text-align:center;white-space:nowrap;overflow:hidden}
 .cap{margin-top:8px;min-height:18px}
 .hb{margin:10px 0}.hbt{display:flex;justify-content:space-between;gap:10px;font-size:14px}.hbt span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hbt b{white-space:nowrap}
@@ -208,14 +208,153 @@ details.tec{margin-top:10px;font-size:12.5px;color:var(--muted)}details.tec summ
 .prev{background:var(--soft);border-radius:10px;padding:9px 12px;font-size:14px;margin:-2px 0 12px;min-height:20px}
 details.tabela summary{cursor:pointer;font-weight:600}
 .novid{padding-left:20px;margin:6px 0 16px}.novid li{margin:8px 0;line-height:1.4}
+
+/* ===================== INTERFACE DE COMPUTADOR ===================== */
+#side{display:none}
+body.pc{--sidew:232px}
+body.pc header{position:fixed;left:0;right:0;top:0;height:58px;padding:0 22px;z-index:10}
+body.pc header h1{font-size:19px}
+body.pc nav.tabs{display:none}
+body.pc #side{display:flex;flex-direction:column;position:fixed;left:0;top:58px;bottom:0;width:var(--sidew);background:var(--card);border-right:1px solid var(--line);padding:14px 10px;z-index:9;overflow-y:auto}
+body.pc #side nav{display:flex;flex-direction:column;gap:2px}
+body.pc #side a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;color:var(--ink);text-decoration:none;font-weight:600;font-size:15px}
+body.pc #side a span{font-size:18px;width:24px;text-align:center}
+body.pc #side a kbd{margin-left:auto;font:11px system-ui;color:var(--muted);opacity:0;transition:opacity .15s}
+body.pc #side a:hover{background:var(--soft)}
+body.pc #side a:hover kbd{opacity:1}
+body.pc #side a.on{background:var(--pri);color:#fff}
+body.pc #side a.on kbd{color:#fff}
+body.pc #side .sact{margin-top:18px;display:flex;flex-direction:column;gap:6px;padding:0 4px}
+body.pc #side .sact button{text-align:left;border:1px solid var(--line);background:var(--field);color:var(--ink);border-radius:10px;padding:10px 12px;font-weight:600;cursor:pointer}
+body.pc #side .sact button:hover{border-color:var(--acc)}
+body.pc #side .sact button:first-of-type{background:var(--acc);color:#1b1f2a;border-color:var(--acc)}
+body.pc #side .sl{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:0 2px 2px}
+body.pc #side .sfim{margin-top:auto;border-top:1px solid var(--line);padding-top:10px}
+body.pc #side .sfim .sl{text-transform:none;letter-spacing:0;margin:8px 12px 0}
+body.pc main{margin-left:var(--sidew);max-width:none;padding:84px 32px 40px;position:relative}
+body.pc main>*{max-width:1280px}
+body.pc.auth-mode #side{display:none}
+body.pc.auth-mode main{margin-left:0;padding-top:40px}
+body.pc.auth-mode main>*{margin-left:auto;margin-right:auto}
+body.pc h2{font-size:24px;margin-bottom:16px}
+body.pc .quick{display:none}
+body.pc .grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+body.pc .kpi{padding:16px 18px}.pc .kpi .v{font-size:24px}
+/* botão de ação no topo da página, no lugar do botão flutuante */
+body.pc .fab{position:absolute;top:76px;right:32px;bottom:auto;box-shadow:none;padding:10px 18px;border-radius:10px}
+body.pc .fab:hover{filter:brightness(1.05)}
+/* painel do Início em duas colunas */
+body.pc .dash{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:24px;align-items:start}
+/* tabelas */
+.tbl{background:var(--card);border-radius:var(--r);box-shadow:0 1px 2px var(--shadow);overflow:auto;margin-bottom:14px}
+table.t.big{font-size:14.5px}
+table.t.big th{position:sticky;top:0;background:var(--card);padding:12px 14px;text-align:left;font-size:12.5px;text-transform:uppercase;letter-spacing:.03em;border-bottom:1px solid var(--line)}
+table.t.big td{padding:11px 14px;text-align:left;vertical-align:middle}
+table.t.big th:last-child,table.t.big td:last-child{text-align:right}
+table.t.big td.wrap{white-space:normal;max-width:420px;color:var(--muted)}
+table.t.big tr.click{cursor:pointer}
+table.t.big tr.click:hover td{background:var(--soft)}
+table.t.big tr.grp td{background:var(--bg);font-weight:700;color:var(--muted);font-size:12.5px;text-transform:uppercase;letter-spacing:.04em;padding-top:16px}
+/* orçamento lado a lado */
+body.pc .orcgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:24px;align-items:start}
+body.pc .orcB{position:sticky;top:76px}
+body.pc .orcB .stp{margin-top:0!important}
+body.pc .orcB .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+/* relatórios em grade */
+body.pc .rgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px}
+body.pc .rgrid .rbox:first-child{grid-column:1/-1}
+/* formulários: painel lateral à direita */
+body.pc .ov{justify-content:flex-end;align-items:stretch;background:rgba(10,14,22,.45)}
+body.pc .sheet{max-width:620px;width:620px;max-height:none;height:100vh;border-radius:0;padding:22px 26px 22px;box-shadow:-10px 0 30px rgba(0,0,0,.3)}
+body.pc .sheet{display:flex;flex-direction:column}body.pc .sheet>form{display:flex;flex-direction:column;flex:1}body.pc .sheet>form>*{flex:none}
+body.pc .sfoot{bottom:-22px;margin:auto -26px -22px;padding:14px 26px 18px}
+body.pc .row:hover{background:var(--soft)}
+body.pc .search{max-width:420px}
+@media (max-width:1300px){body.pc .dash{grid-template-columns:minmax(0,1fr)}}
+
+/* menu lateral retrátil */
+#btnSide{display:none}
+body.pc #btnSide{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;font-size:20px;margin-left:-8px}
+body.pc #btnSide:hover{background:rgba(255,255,255,.1)}
+body.pc #side,body.pc main{transition:width .18s ease,margin-left .18s ease}
+body.pc #side a b,body.pc #side .sact b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.pc #side .sact button{display:flex;align-items:center;gap:10px}
+body.pc #side .sact button span{width:22px;text-align:center;flex:none}
+body.pc.side-min{--sidew:70px}
+body.pc.side-min #side{padding:14px 8px}
+body.pc.side-min #side a{justify-content:center;padding:11px 0}
+body.pc.side-min #side a b,body.pc.side-min #side a kbd,body.pc.side-min #side .sact b,body.pc.side-min #side .sl{display:none}
+body.pc.side-min #side .sact{padding:0;margin-top:14px}
+body.pc.side-min #side .sact button{justify-content:center;padding:10px 0}
+/* números e textos não quebram */
+.num,.kpi .v,.kpi .l,.tag,.chip,.row .r,.hbt b,.total span,.sfoot #tot,table.t td,table.t th{white-space:nowrap}
+.kpi{min-width:0}.kpi .v{overflow:hidden;font-size:clamp(17px,1.65vw,24px)}
+.kpi .s,.kpi .l{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.t td.wrap{white-space:normal}
+table.t.big td:nth-child(2) b,table.t.big td:first-child b{display:inline-block;max-width:320px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+.row .t{min-width:0}
+body:not(.pc) .kpi .v{font-size:clamp(16px,5vw,20px)}
+
+/* recursos do PC */
+.hbusca{display:none}
+body.pc .hbusca{display:flex;align-items:center;gap:8px;margin-left:auto;margin-right:10px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.12);color:#fff;border-radius:10px;padding:7px 12px;min-width:260px;cursor:pointer;font-size:14px}
+body.pc .hbusca b{font-weight:400;opacity:.8;flex:1;text-align:left}body.pc .hbusca kbd{font:11px system-ui;opacity:.7}
+body.pc header h1{flex:none}
+.acoes{display:flex;gap:8px;flex-wrap:wrap;margin:-6px 0 14px;align-items:center}
+.acoes .btn{text-decoration:none}
+table.t.big th.sortable{cursor:pointer;user-select:none}
+table.t.big th.sortable:hover{color:var(--ink)}
+table.t.big th.asc::after{content:" ▲";font-size:9px}table.t.big th.desc::after{content:" ▼";font-size:9px}
+td.barato{background:rgba(34,197,94,.14);font-weight:700}
+.busca{display:flex;flex-direction:column;gap:4px;margin:8px 0}
+.busca button{display:flex;gap:12px;align-items:center;text-align:left;border:1px solid transparent;background:var(--card);color:var(--ink);border-radius:10px;padding:10px 12px;cursor:pointer}
+.busca button span{font-size:20px}.busca button small{display:block;color:var(--muted)}
+.busca button.on,.busca button:hover{border-color:var(--acc)}
+.search.big{font-size:18px;padding:14px;max-width:none!important}
+.cal{background:var(--card);border-radius:var(--r);padding:14px;box-shadow:0 1px 2px var(--shadow)}
+.calhd{display:flex;align-items:center;gap:8px;margin-bottom:10px}.calhd b{font-size:18px;min-width:180px;text-align:center}
+.calg{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.cw{font-size:12px;color:var(--muted);text-align:center;padding:4px;font-weight:600}
+.cd{min-height:96px;border:1px solid var(--line);border-radius:8px;padding:4px;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0}
+.cd:hover{border-color:var(--acc)}.cd.vazio{border:0;cursor:default}
+.cd .n{font-size:12px;color:var(--muted);font-weight:600}.cd.hoje{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}.cd.hoje .n{color:var(--acc)}
+.ce{border:0;border-radius:5px;padding:3px 6px;font-size:12px;font-weight:600;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--t-beb);color:var(--beb)}
+.ce.real{background:var(--t-ok);color:var(--ok)}.ce.orc{background:var(--t-warn);color:var(--warn)}
+table.cont input{width:110px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--ink);font-size:15px;text-align:right}
+table.cont td:last-child{min-width:120px}
+table.hist td:last-child,table.hist th:last-child{text-align:left;white-space:normal;min-width:280px}
 </style>
 </head>
 <body>
 <header>
+  <button id="btnSide" title="Recolher/abrir o menu (Ctrl+B)" aria-label="Recolher ou abrir o menu">☰</button>
   <h1 id="titulo">Gestão WMix</h1>
+  <button id="btnBusca" class="hbusca" title="Buscar (Ctrl+K)"><span>🔍</span><b>Buscar…</b><kbd>Ctrl+K</kbd></button>
   <button class="uchip" id="chipUser" title="Sincronização"><span class="dot"></span><span class="n"></span></button>
   <button id="btnConfig" title="Configurações" aria-label="Configurações">⚙️</button>
 </header>
+<aside id="side">
+  <nav>
+    <a href="#inicio" data-tab="inicio" title="Início (Alt+1)"><span>🏠</span><b>Início</b><kbd>Alt+1</kbd></a>
+    <a href="#estoque" data-tab="estoque" title="Estoque (Alt+2)"><span>📦</span><b>Estoque</b><kbd>Alt+2</kbd></a>
+    <a href="#compras" data-tab="compras" title="Compras (Alt+3)"><span>🛒</span><b>Compras</b><kbd>Alt+3</kbd></a>
+    <a href="#eventos" data-tab="eventos" title="Eventos (Alt+4)"><span>🎉</span><b>Eventos</b><kbd>Alt+4</kbd></a>
+    <a href="#orcamento" data-tab="orcamento" title="Orçamento (Alt+5)"><span>🧮</span><b>Orçamento</b><kbd>Alt+5</kbd></a>
+    <a href="#relatorios" data-tab="relatorios" title="Relatórios (Alt+6)"><span>📊</span><b>Relatórios</b><kbd>Alt+6</kbd></a>
+    <a href="#precos" data-tab="precos" title="Comparar preços (Alt+7)"><span>💲</span><b>Preços</b><kbd>Alt+7</kbd></a>
+    <a href="#historico" data-tab="historico" title="Histórico (Alt+8)"><span>🕘</span><b>Histórico</b><kbd>Alt+8</kbd></a>
+  </nav>
+  <div class="sact">
+    <div class="sl">Atalhos</div>
+    <button data-sact="gastoRapido" title="Gasto rápido"><span>⚡</span><b>Gasto rápido</b></button>
+    <button data-sact="novaCompra" title="Registrar compra"><span>🛒</span><b>Registrar compra</b></button>
+    <button data-sact="novoEvento" title="Novo evento"><span>🎉</span><b>Novo evento</b></button>
+  </div>
+  <div class="sfim">
+    <a href="#config" data-tab="config" title="Configurações"><span>⚙️</span><b>Configurações</b></a>
+    <div class="sl dica">Ctrl+K busca · Esc fecha<br>Ctrl+S salva · Ctrl+B menu</div>
+  </div>
+</aside>
 <main id="app"></main>
 <nav class="tabs" id="tabs">
   <a href="#inicio" data-tab="inicio"><span class="i">🏠</span>Início</a>
