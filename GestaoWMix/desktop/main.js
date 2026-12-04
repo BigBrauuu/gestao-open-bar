@@ -1,10 +1,8 @@
 // Gestão WMix para Windows: abre o app (pasta www) numa janela própria.
-const { app, BrowserWindow, shell, protocol, Menu, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, shell, Menu, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
-// "app://" funciona como um site de verdade (guarda login e dados entre aberturas)
-protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const WWW = path.join(__dirname, 'www');
 
 if (!app.requestSingleInstanceLock()) app.quit();   // só uma janela aberta por vez
@@ -36,10 +34,10 @@ function abrirJanela() {
   });
   Menu.setApplicationMenu(null);
   win.once('ready-to-show', () => { const z = lerPref().zoom; if (z) win.webContents.setZoomFactor(z); win.maximize(); win.show(); });
-  win.loadURL('app://wmix/index.html');
+  win.loadFile(path.join(WWW, 'index.html'));
   // links externos (ex.: baixar atualização) abrem no navegador do computador
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   // atalhos: F11 tela cheia, Ctrl +/-/0 zoom, F5 recarregar
   win.webContents.on('before-input-event', (e, inp) => {
     if (inp.type !== 'keyDown') return;
@@ -81,21 +79,6 @@ ipcMain.handle('backup', (e, json) => {
 ipcMain.handle('abrirPastaBackup', () => { const dir = PASTA_BACKUP(); fs.mkdirSync(dir, { recursive: true }); return shell.openPath(dir); });
 
 app.whenReady().then(() => {
-  // entrega os arquivos do app direto do disco, com o tipo certo (não depende do Windows)
-  const TIPOS = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
-  protocol.handle('app', (req) => {
-    try {
-      let p = decodeURIComponent(new URL(req.url).pathname);
-      if (!p || p === '/') p = '/index.html';
-      const arquivo = path.normalize(path.join(WWW, p));
-      if (!arquivo.startsWith(WWW)) return new Response('Proibido', { status: 403 });
-      const dados = fs.readFileSync(arquivo);
-      return new Response(dados, { status: 200, headers: { 'content-type': TIPOS[path.extname(arquivo).toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-cache' } });
-    } catch (e) {
-      try { fs.appendFileSync(path.join(app.getPath('userData'), 'erros.txt'), new Date().toISOString() + ' ' + req.url + ' ' + e.message + '\n'); } catch (x) { }
-      return new Response('Arquivo não encontrado', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    }
-  });
   abrirJanela();
 });
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
