@@ -1,0 +1,145 @@
+-- Gestao Open Bar: estrutura do banco no Supabase (versao 2)
+-- Cole tudo em: Supabase > SQL Editor > New query > Run
+-- Pode rodar mais de uma vez sem problema. Nao apaga nenhum dado.
+
+-- =====================================================================
+-- CODIGO DA EQUIPE: troque OPENBAR2026 pelo codigo que voce quiser.
+-- Quem criar conta no app precisa digitar esse codigo.
+-- =====================================================================
+create schema if not exists privado;
+revoke all on schema privado from public, anon, authenticated;
+create table if not exists privado.equipe (id int primary key default 1 check (id = 1), codigo text not null);
+insert into privado.equipe (id, codigo) values (1, 'OPENBAR2026')
+on conflict (id) do update set codigo = excluded.codigo;
+
+-- Tabelas (cada registro guarda os dados do app em formato JSON)
+create table if not exists public.produtos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.compras (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.eventos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.gastos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.config (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+
+-- Corrige tabelas que ja existiam com estrutura diferente (acrescenta colunas que faltam)
+do $$
+declare
+t text;
+tipo text;
+begin
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'config'] loop
+-- cria a tabela se ainda nao existir
+execute format('create table if not exists public.%I (id text primary key, data jsonb not null default ''{}''::jsonb, atualizado_em timestamptz not null default now())', t);
+-- colunas que o app precisa
+execute format('alter table public.%I add column if not exists data jsonb not null default ''{}''::jsonb', t);
+execute format('alter table public.%I add column if not exists atualizado_em timestamptz not null default now()', t);
+-- o id precisa ser texto
+select data_type into tipo from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'id';
+if tipo is null then
+execute format('alter table public.%I add column id text', t);
+execute format('update public.%I set id = gen_random_uuid()::text where id is null', t);
+elsif tipo <> 'text' then
+execute format('alter table public.%I alter column id drop identity if exists', t);
+execute format('alter table public.%I alter column id drop default', t);
+execute format('alter table public.%I alter column id type text using id::text', t);
+end if;
+-- o id precisa ser unico (chave)
+if not exists (
+select 1 from pg_index i
+join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+where i.indrelid = format('public.%I', t)::regclass and i.indisunique and i.indnatts = 1 and a.attname = 'id'
+) then
+execute format('create unique index if not exists %I on public.%I (id)', t || '_id_unico', t);
+end if;
+-- colunas extras obrigatorias (criadas antes) deixam de ser obrigatorias, para o app conseguir gravar
+for tipo in select column_name from information_schema.columns
+where table_schema = 'public' and table_name = t and is_nullable = 'NO' and column_default is null
+and column_name not in ('id', 'data', 'atualizado_em') loop
+execute format('alter table public.%I alter column %I drop not null', t, tipo);
+end loop;
+end loop;
+end $$;
+
+
+-- Diz se quem esta logado digitou o codigo certo da equipe
+create or replace function public.sou_membro()
+returns boolean language sql stable security definer set search_path = '' as $$
+select coalesce(
+upper(trim(auth.jwt() -> 'user_metadata' ->> 'codigo')) = (select upper(trim(e.codigo)) from privado.equipe e where e.id = 1),
+false)
+$$;
+revoke all on function public.sou_membro() from public, anon;
+grant execute on function public.sou_membro() to authenticated;
+
+-- Seguranca: so quem fez login E tem o codigo da equipe le e grava
+alter table public.produtos enable row level security;
+alter table public.compras enable row level security;
+alter table public.eventos enable row level security;
+alter table public.gastos enable row level security;
+alter table public.config enable row level security;
+
+drop policy if exists equipe on public.produtos;
+drop policy if exists equipe on public.compras;
+drop policy if exists equipe on public.eventos;
+drop policy if exists equipe on public.gastos;
+drop policy if exists equipe on public.config;
+create policy equipe on public.produtos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.compras for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.eventos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.gastos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.config for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+
+-- Permissoes das tabelas para quem fez login
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.produtos to authenticated;
+grant select, insert, update, delete on public.compras to authenticated;
+grant select, insert, update, delete on public.eventos to authenticated;
+grant select, insert, update, delete on public.gastos to authenticated;
+grant select, insert, update, delete on public.config to authenticated;
+revoke all on public.produtos, public.compras, public.eventos, public.gastos, public.config from anon;
+
+-- Grava ou atualiza so os campos enviados
+create or replace function public.mesclar(p_tabela text, p_id text, p_patch jsonb)
+returns jsonb language plpgsql security invoker set search_path = public as $$
+declare r jsonb;
+begin
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'config') then
+raise exception 'tabela invalida: %', p_tabela;
+end if;
+execute format('insert into %I as t (id, data) values ($1, $2) on conflict (id) do update set data = t.data || excluded.data, atualizado_em = now() returning data', p_tabela)
+into r using p_id, coalesce(p_patch, '{}'::jsonb);
+return r;
+end $$;
+
+-- Soma ou subtrai um numero de um campo (ex.: estoque) direto no servidor
+create or replace function public.ajustar_campo(p_tabela text, p_id text, p_campo text, p_delta numeric)
+returns jsonb language plpgsql security invoker set search_path = public as $$
+declare r jsonb;
+begin
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos') then
+raise exception 'tabela invalida: %', p_tabela;
+end if;
+if p_campo !~ '^[A-Za-z_]+$' then
+raise exception 'campo invalido: %', p_campo;
+end if;
+execute format('update %I set data = jsonb_set(data, $3, to_jsonb(round(coalesce((data->>%L)::numeric, 0) + $1, 3))), atualizado_em = now() where id = $2 returning data', p_tabela, p_campo)
+into r using p_delta, p_id, array[p_campo];
+return r;
+end $$;
+
+revoke all on function public.mesclar(text, text, jsonb) from public, anon;
+revoke all on function public.ajustar_campo(text, text, text, numeric) from public, anon;
+grant execute on function public.mesclar(text, text, jsonb) to authenticated;
+grant execute on function public.ajustar_campo(text, text, text, numeric) to authenticated;
+
+-- Atualizacao em tempo real entre os aparelhos
+do $$
+declare t text;
+begin
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'config'] loop
+if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
+execute format('alter publication supabase_realtime add table public.%I', t);
+end if;
+end loop;
+end $$;
+
+-- avisa o Data API para reler a estrutura das tabelas
+notify pgrst, 'reload schema';
