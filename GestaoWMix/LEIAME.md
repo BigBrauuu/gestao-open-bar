@@ -44,7 +44,7 @@ Para testar no PC, abra a pasta e dê dois cliques em `index.html`.
 
 Com isso, o celular do seu pai, o da sua madrasta, outras pessoas e o PC passam a ver e editar os mesmos dados, em tempo real. Também funciona sem internet: as alterações ficam guardadas no aparelho e são enviadas quando a conexão volta.
 
-1. Abra o arquivo **`supabase.sql`** no Bloco de Notas e, na linha do **código da equipe**, troque `OPENBAR2026` pelo código que você quiser. Depois, no Supabase, vá em **SQL Editor → New query**, cole o arquivo inteiro e clique em **Run**. Isso cria as tabelas e as regras de segurança, e liga a atualização em tempo real. Pode rodar de novo sem problema.
+1. Abra o arquivo **`supabase.sql`** no Bloco de Notas e, na linha do **código da equipe**, troque `OPENBAR2026` pelo código que você quiser. Isso só vale na **primeira vez**: rodar o arquivo de novo não muda o código. Para trocar depois, rode no SQL Editor `update privado.equipe set codigo = 'NOVO' where id = 1;`. Quem já entrou continua entrando sem digitar nada. Depois, no Supabase, vá em **SQL Editor → New query**, cole o arquivo inteiro e clique em **Run**. Isso cria as tabelas e as regras de segurança, e liga a atualização em tempo real. Pode rodar de novo sem problema.
 2. Em **Authentication → Sign In / Providers → Email**:
    - deixe **"Allow new users to sign up"** ligado: cada pessoa cria a própria conta no app;
    - desligue **"Confirm email"**, para a pessoa já entrar sem precisar abrir um link no e-mail.

@@ -205,8 +205,13 @@ const SupaStore = {
     const u = state.user; const cache = this.lerCache();
     const temNome = !!(u?.user_metadata?.nome || '').trim();
     const mesmoAparelho = cache?.email && cache.email === u?.email;
+    // entra na equipe (só na primeira vez usa o código; depois o servidor já lembra)
+    const cod = String(u?.user_metadata?.codigo || '').trim();
     let res;
-    try { res = await this.sb.rpc('sou_membro'); } catch (e) { res = { error: e }; }
+    try { res = await this.sb.rpc('entrar_equipe', { p_codigo: cod }); } catch (e) { res = { error: e }; }
+    if (res.error && /entrar_equipe|PGRST202|could not find the function/i.test((res.error.message || '') + ' ' + (res.error.code || ''))) {
+      try { res = await this.sb.rpc('sou_membro'); } catch (e) { res = { error: e }; }   // banco antigo
+    }
     const { data, error } = res;
     if (error) {
       if (ehRede(error) || /jwt|token/i.test(error.message || '')) {

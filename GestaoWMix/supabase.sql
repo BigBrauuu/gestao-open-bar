@@ -3,14 +3,19 @@
 -- Pode rodar mais de uma vez sem problema. Nao apaga nenhum dado.
 
 -- =====================================================================
--- CODIGO DA EQUIPE: troque OPENBAR2026 pelo codigo que voce quiser.
--- Quem criar conta no app precisa digitar esse codigo.
+-- CODIGO DA EQUIPE: na PRIMEIRA vez, troque OPENBAR2026 pelo codigo que quiser.
+-- Rodar este arquivo de novo NAO muda o codigo que ja esta salvo.
+-- Para trocar o codigo depois, rode so esta linha (com o codigo novo):
+-- update privado.equipe set codigo = 'CODIGO-NOVO' where id = 1;
+-- Quem ja entrou na equipe continua entrando normalmente, sem digitar de novo.
 -- =====================================================================
 create schema if not exists privado;
 revoke all on schema privado from public, anon, authenticated;
 create table if not exists privado.equipe (id int primary key default 1 check (id = 1), codigo text not null);
 insert into privado.equipe (id, codigo) values (1, 'OPENBAR2026')
-on conflict (id) do update set codigo = excluded.codigo;
+on conflict (id) do nothing;
+-- membros da equipe: quem digitou o codigo certo uma vez fica aqui para sempre
+create table if not exists privado.membros (user_id uuid primary key, nome text, email text, entrou_em timestamptz not null default now());
 
 -- Tabelas (cada registro guarda os dados do app em formato JSON)
 create table if not exists public.produtos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
@@ -59,15 +64,31 @@ end loop;
 end $$;
 
 
--- Diz se quem esta logado digitou o codigo certo da equipe
+-- Diz se quem esta logado faz parte da equipe
 create or replace function public.sou_membro()
 returns boolean language sql stable security definer set search_path = '' as $$
-select coalesce(
-upper(trim(auth.jwt() -> 'user_metadata' ->> 'codigo')) = (select upper(trim(e.codigo)) from privado.equipe e where e.id = 1),
-false)
+select exists (select 1 from privado.membros m where m.user_id = auth.uid())
+or coalesce(upper(trim(auth.jwt() -> 'user_metadata' ->> 'codigo')) = (select upper(trim(e.codigo)) from privado.equipe e where e.id = 1), false)
 $$;
 revoke all on function public.sou_membro() from public, anon;
 grant execute on function public.sou_membro() to authenticated;
+
+-- Entra na equipe com o codigo (uma vez so). Devolve true se a pessoa ja e ou passou a ser membro.
+create or replace function public.entrar_equipe(p_codigo text)
+returns boolean language plpgsql volatile security definer set search_path = '' as $$
+begin
+if auth.uid() is null then return false; end if;
+if exists (select 1 from privado.membros m where m.user_id = auth.uid()) then return true; end if;
+if upper(trim(coalesce(p_codigo, ''))) <> '' and upper(trim(p_codigo)) = (select upper(trim(e.codigo)) from privado.equipe e where e.id = 1) then
+insert into privado.membros (user_id, nome, email)
+values (auth.uid(), auth.jwt() -> 'user_metadata' ->> 'nome', auth.jwt() ->> 'email')
+on conflict (user_id) do nothing;
+return true;
+end if;
+return false;
+end $$;
+revoke all on function public.entrar_equipe(text) from public, anon;
+grant execute on function public.entrar_equipe(text) to authenticated;
 
 -- Seguranca: so quem fez login E tem o codigo da equipe le e grava
 alter table public.produtos enable row level security;
