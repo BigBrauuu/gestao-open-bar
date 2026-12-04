@@ -110,7 +110,7 @@ O próprio GitHub monta o APK, de graça. A receita está em `.github/workflows/
 
 > A pasta `android-config` tem a chave que assina o APK. Ela precisa ser sempre a mesma para as atualizações instalarem por cima. Não apague.
 
-**No PC:** use o link do GitHub Pages (passo 3) no Chrome ou Edge e clique em *Instalar*. O app ganha ícone e janela própria, como um programa.
+**No PC (Windows):** em Releases, baixe o **GestaoWMix-Setup.exe** e abra. Ele instala sozinho e cria atalhos na Área de Trabalho e no Menu Iniciar. Na primeira vez, o Windows pode mostrar "O Windows protegeu o computador": clique em **Mais informações → Executar assim mesmo** (isso aparece porque o programa não tem certificado pago). As próximas versões são avisadas dentro do programa.
 
 ---
 
@@ -133,3 +133,5 @@ O próprio GitHub monta o APK, de graça. A receita está em `.github/workflows/
 | `manifest.json`, `sw.js`, `icons/` | Permitem instalar o app e abrir sem internet |
 | `.github/workflows/gerar-apk.yml` | Receita que o GitHub usa para gerar o APK |
 | `android-config/` | Chave de assinatura e tela de abertura do APK (não apagar) |
+| `desktop/` | Arquivos do programa para Windows (.exe) |
+| `NOVIDADES.md` | O que mudou na versão (aparece no aviso de atualização e depois de atualizar) |

@@ -1350,6 +1350,8 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (tab === 'inicio' || tab === 'config') render(); });
 function installBanner() { return installEvt ? `<div class="card" style="display:flex;align-items:center;gap:10px"><div style="flex:1"><b>Instalar o app</b><div class="small muted">Fica com ícone na tela, como um app normal.</div></div><button class="btn acc" data-act="install">Instalar</button></div>` : ''; }
 const NO_APK = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const NO_PC = !!window.WMIX_DESKTOP;          // programa do Windows (.exe)
+const INSTALADO = NO_APK || NO_PC;
 
 // ---------------------------------------------------------------- ATUALIZAÇÃO DO APP
 // O app instalado (APK) consulta o GitHub. Se houver versão nova, mostra um aviso
@@ -1358,7 +1360,7 @@ const VERSAO = Number(window.APP_VERSAO || 0);
 let atualizacao = null, ultimoAviso = 0;
 async function checarAtualizacao(manual) {
   const repo = (window.ATUALIZACAO_REPO || '').trim();
-  if (!repo || (!NO_APK && !manual)) return;
+  if (!repo || (!INSTALADO && !manual)) return;
   if (!manual) {
     // economiza internet: consulta o GitHub no máximo a cada 6 horas e lembra o que achou
     if (!atualizacao) { try { const g = JSON.parse(localStorage.getItem('gestao_upd') || 'null'); if (g && g.versao > VERSAO) atualizacao = g; } catch (e) { } }
@@ -1371,7 +1373,7 @@ async function checarAtualizacao(manual) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     const v = parseInt(String(j.tag_name || '').replace(/\D/g, ''), 10) || 0;
-    const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name || ''));
+    const apk = (j.assets || []).find(a => (NO_PC ? /\.exe$/i : /\.apk$/i).test(a.name || ''));
     if (apk && v > VERSAO) {
       // texto técnico de envio (ex.: "Add files via upload") não serve para quem usa o app
       let notas = String(j.body || '').trim();
@@ -1380,12 +1382,12 @@ async function checarAtualizacao(manual) {
       try { localStorage.setItem('gestao_upd', JSON.stringify(atualizacao)); } catch (e) { }
       if (tab === 'inicio' || tab === 'config') emit();
       if (manual || Date.now() - ultimoAviso > 4 * 3600e3) avisoAtualizacao();
-    } else if (manual) toast(NO_APK ? 'Você já está na versão mais nova ✔' : 'Versão mais nova do APK: v' + v);
+    } else if (manual) toast(INSTALADO ? 'Você já está na versão mais nova ✔' : 'Versão mais nova: v' + v);
   } catch (e) { if (manual) toast('Não foi possível procurar atualização. Verifique a internet.'); }
 }
 function baixarAtualizacao() {
   if (!atualizacao) return;
-  toast('Baixando… quando terminar, toque no arquivo e em Instalar');
+  toast(NO_PC ? 'Baixando… quando terminar, abra o arquivo para atualizar' : 'Baixando… quando terminar, toque no arquivo e em Instalar');
   setTimeout(() => { location.href = atualizacao.url; }, 400);
 }
 function avisoAtualizacao() {
@@ -1395,7 +1397,7 @@ function avisoAtualizacao() {
     <div class="upd"><div class="vv"><span>v${VERSAO || '?'}</span>→<b>v${atualizacao.versao}</b></div>
       <p>Tem uma versão nova do <b>${esc(window.APP_NOME || 'app')}</b>. Atualize para receber as correções e novidades.</p>
       ${atualizacao.notas ? `<div class="notas"><b>O que mudou</b><p>${esc(atualizacao.notas).replace(/\n/g, '<br>')}</p></div>` : ''}
-      <p class="small muted">O download abre no navegador. Quando terminar, toque no arquivo e em <b>Instalar</b>. Seu login e seus dados continuam iguais.</p></div>
+      <p class="small muted">${NO_PC ? 'O download abre no navegador. Quando terminar, abra o arquivo <b>GestaoWMix-Setup.exe</b>: ele atualiza o programa sozinho.' : 'O download abre no navegador. Quando terminar, toque no arquivo e em <b>Instalar</b>.'} Seu login e seus dados continuam iguais.</p></div>
     <div class="btns"><button class="btn big" id="updOk">Atualizar agora</button><button class="btn sec big" id="updDepois">Agora não</button></div>
     <p class="small muted center">Você pode continuar usando o app normalmente e atualizar depois.</p>`, (el, s2) => {
     $('#updOk', el).onclick = () => { s2.close(); baixarAtualizacao(); };
@@ -1444,8 +1446,8 @@ function vConfig() {
     ${installBanner()}
     <a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Veja como estão indo as compras e os eventos</div></div><span class="chev">›</span></a>
     <h3>Sobre o app</h3>
-    <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><b>${esc(window.APP_NOME || 'Gestão WMix')}</b><div class="small muted">${NO_APK ? 'Versão instalada: v' + (VERSAO || '?') : 'Versão web (navegador)'}</div></div>
-      ${NO_APK || window.ATUALIZACAO_REPO ? '<button class="btn sec sm" id="procUpd">Procurar atualização</button>' : ''}</div></div>
+    <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><b>${esc(window.APP_NOME || 'Gestão WMix')}</b><div class="small muted">${INSTALADO ? 'Versão instalada: v' + (VERSAO || '?') + (NO_PC ? ' · Windows' : ' · Android') : 'Versão web (navegador)'}</div></div>
+      ${INSTALADO || window.ATUALIZACAO_REPO ? '<button class="btn sec sm" id="procUpd">Procurar atualização</button>' : ''}</div></div>
     <h3>Aparência</h3>
     <div class="card"><div class="tema">${[['claro', '☀️', 'Claro'], ['escuro', '🌙', 'Escuro'], ['auto', '📱', 'Automático']].map(([k, i, l]) => `<button type="button" class="${tema === k ? 'on' : ''}" data-tema="${k}"><span>${i}</span>${l}</button>`).join('')}</div>
       <p class="small muted" style="margin:8px 0 0">Automático segue o tema do celular ou do computador. A escolha vale para este aparelho.</p></div>
@@ -1543,7 +1545,7 @@ $('#chipUser').onclick = () => abrirStatus();
 // ---------------------------------------------------------------- início
 $('#titulo').textContent = window.APP_NOME || 'Gestão WMix';
 document.title = window.APP_NOME || 'Gestão WMix';
-if (!NO_APK && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { });
+if (!INSTALADO && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => { });
 // histórico inicial: Início embaixo, a aba aberta por cima (o voltar leva ao Início)
 (function () {
   const h = (location.hash || '#inicio').slice(1);

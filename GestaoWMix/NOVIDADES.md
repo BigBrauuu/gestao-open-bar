@@ -6,3 +6,5 @@
 • Reconecta sozinho quando a internet volta
 • Mensagens de erro mais simples
 • O código da equipe é pedido uma vez só. Depois o app lembra para sempre
+• Depois de cada atualização, o app mostra uma vez o que mudou
+• Agora também tem o programa para Windows (instalador .exe), com os mesmos dados do celular
