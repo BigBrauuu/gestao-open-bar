@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2a44">
+<script>try{var t=localStorage.getItem("gestao_open_bar_tema");if(t==="claro"||t==="escuro")document.documentElement.dataset.tema=t;}catch(e){}</script>
+<title>Gestão Open Bar</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+:root{
+  --bg:#f4f5f7; --card:#fff; --ink:#1b1f2a; --muted:#6b7280; --line:#e5e7eb;
+  --field:#fff; --soft:#eef0f4; --soft2:#fafafa; --nav:#fff; --head:#1f2a44; --barfill:#1f2a44; --shadow:rgba(0,0,0,.05);
+  --t-beb:#dbeafe; --t-comp:#ccfbf1; --t-bad:#fee2e2; --t-ok:#dcfce7; --t-warn:#fef3c7; --note:#fffbeb; --note-line:#fde68a;
+  color-scheme:light;
+  --pri:#1f2a44; --acc:#e0a526; --ok:#15803d; --bad:#b91c1c; --warn:#b45309;
+  --beb:#2563eb; --comp:#0d9488;
+  --r:14px;
+}
+:root[data-tema=escuro]{--bg:#0f1420; --card:#1a2130; --ink:#e7eaf0; --muted:#9aa3b2; --line:#2c3547;
+  --field:#121826; --soft:#262f42; --soft2:#151c2a; --nav:#151b28; --head:#0b1019; --barfill:#e0a526; --shadow:rgba(0,0,0,.35);
+  --pri:#3b4d7a; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; --beb:#93c5fd; --comp:#5eead4;
+  --t-beb:rgba(59,130,246,.18); --t-comp:rgba(20,184,166,.18); --t-bad:rgba(239,68,68,.18); --t-ok:rgba(34,197,94,.18); --t-warn:rgba(245,158,11,.18);
+  --note:rgba(245,158,11,.12); --note-line:rgba(245,158,11,.35); color-scheme:dark;}
+@media(prefers-color-scheme:dark){:root:not([data-tema=claro]){--bg:#0f1420; --card:#1a2130; --ink:#e7eaf0; --muted:#9aa3b2; --line:#2c3547;
+  --field:#121826; --soft:#262f42; --soft2:#151c2a; --nav:#151b28; --head:#0b1019; --barfill:#e0a526; --shadow:rgba(0,0,0,.35);
+  --pri:#3b4d7a; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; --beb:#93c5fd; --comp:#5eead4;
+  --t-beb:rgba(59,130,246,.18); --t-comp:rgba(20,184,166,.18); --t-bad:rgba(239,68,68,.18); --t-ok:rgba(34,197,94,.18); --t-warn:rgba(245,158,11,.18);
+  --note:rgba(245,158,11,.12); --note-line:rgba(245,158,11,.35); color-scheme:dark;}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+header{position:sticky;top:0;z-index:5;background:var(--head);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:18px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .sync{font-size:12px;opacity:.85;background:rgba(255,255,255,.12);padding:3px 8px;border-radius:99px}
+header button{background:none;border:0;color:#fff;font-size:22px;padding:4px 6px;cursor:pointer}
+main{max-width:860px;margin:0 auto;padding:14px 14px 110px}
+nav.tabs{position:fixed;bottom:0;left:0;right:0;z-index:6;background:var(--nav);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom)}
+nav.tabs a{flex:1;text-align:center;padding:8px 2px 9px;font-size:11.5px;color:var(--muted);text-decoration:none}
+nav.tabs a .i{display:block;font-size:21px;line-height:1.2}
+nav.tabs a.on{color:var(--ink);font-weight:600}
+nav.tabs a.on .i{transform:scale(1.08)}
+h2{font-size:20px;margin:4px 0 12px}
+h3{font-size:15px;margin:18px 0 8px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.card{background:var(--card);border-radius:var(--r);padding:14px;box-shadow:0 1px 2px var(--shadow);margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+@media(min-width:700px){.grid{grid-template-columns:repeat(4,1fr)}}
+.kpi{background:var(--card);border-radius:var(--r);padding:12px 14px;box-shadow:0 1px 2px var(--shadow)}
+.kpi .l{font-size:12.5px;color:var(--muted)}
+.kpi .v{font-size:20px;font-weight:700;margin-top:2px;font-variant-numeric:tabular-nums}
+.kpi .s{font-size:12px;color:var(--muted)}
+.list{background:var(--card);border-radius:var(--r);box-shadow:0 1px 2px var(--shadow);overflow:hidden;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.row:last-child{border-bottom:0}
+.row .main{flex:1;min-width:0}
+.row .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .d{font-size:13px;color:var(--muted)}
+.row .r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.row .r .d{font-size:12px}
+.tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 7px;border-radius:99px;vertical-align:1px}
+.tag.beb{background:var(--t-beb);color:var(--beb)} .tag.comp{background:var(--t-comp);color:var(--comp)}
+.tag.low{background:var(--t-bad);color:var(--bad)} .tag.ok{background:var(--t-ok);color:var(--ok)}
+.tag.orc{background:var(--t-warn);color:var(--warn)} .tag.conf{background:var(--t-beb);color:var(--beb)} .tag.real{background:var(--t-ok);color:var(--ok)}
+.chips{display:flex;gap:8px;overflow-x:auto;margin-bottom:10px;padding-bottom:2px}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:99px;padding:6px 12px;font-size:14px;white-space:nowrap;cursor:pointer}
+.chip.on{background:var(--pri);color:#fff;border-color:var(--pri)}
+.search{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--field);margin-bottom:10px}
+.fab{position:fixed;right:18px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:7;background:var(--acc);color:#1b1f2a;border:0;border-radius:99px;padding:14px 20px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.2);cursor:pointer}
+.btn{border:0;border-radius:10px;padding:11px 16px;font-weight:600;cursor:pointer;background:var(--pri);color:#fff}
+.btn.sec{background:var(--soft);color:var(--ink)}
+.btn.danger{background:var(--t-bad);color:var(--bad)}
+.btn.acc{background:var(--acc);color:#1b1f2a}
+.btn.sm{padding:7px 11px;font-size:14px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.empty{text-align:center;color:var(--muted);padding:26px 10px}
+.bar{height:8px;background:var(--soft);border-radius:99px;overflow:hidden;margin-top:5px}
+.bar>i{display:block;height:100%;background:var(--barfill);border-radius:99px}
+.muted{color:var(--muted)} .small{font-size:13px}
+.num{font-variant-numeric:tabular-nums}
+.pos{color:var(--ok)} .neg{color:var(--bad)}
+/* formulários */
+label.f{display:block;margin-bottom:10px;font-size:13px;color:var(--muted)}
+label.f input,label.f select,label.f textarea{display:block;width:100%;margin-top:4px;padding:10px 11px;border:1px solid var(--line);border-radius:10px;background:var(--field);color:var(--ink);font-size:16px}
+.two>label.f,.three>label.f{display:flex;flex-direction:column;justify-content:space-between}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.items .it{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px;background:var(--soft2)}
+.items .it select,.items .it input{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--field);color:var(--ink);font-size:16px}
+.items .it .g{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:6px;margin-top:6px;align-items:end}
+.items .it .g.ev{grid-template-columns:1fr 1.4fr auto}
+.items .it small{display:block;font-size:11px;color:var(--muted);margin-bottom:2px}
+.items .rm{border:0;background:var(--t-bad);color:var(--bad);border-radius:9px;padding:9px 11px;cursor:pointer}
+.total{display:flex;justify-content:space-between;font-weight:700;font-size:18px;padding:10px 2px}
+table.t{width:100%;border-collapse:collapse;font-size:13.5px}
+table.t th,table.t td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
+table.t th:first-child,table.t td:first-child{text-align:left}
+table.t th{font-size:12px;color:var(--muted);font-weight:600}
+.scroll{overflow-x:auto}
+/* sheet (janela de baixo) */
+.ov{position:fixed;inset:0;background:rgba(15,20,30,.45);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet{background:var(--bg);width:100%;max-width:640px;max-height:94vh;overflow-y:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(18px + env(safe-area-inset-bottom))}
+@media(min-width:700px){.ov{align-items:center}.sheet{border-radius:18px}}
+.sheet .hd{display:flex;align-items:center;margin-bottom:12px}
+.sheet .hd h2{flex:1;margin:0}
+.sheet .x{border:0;background:var(--soft);color:var(--ink);border-radius:99px;width:34px;height:34px;font-size:18px;cursor:pointer}
+.toast{position:fixed;left:50%;bottom:calc(140px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#111827;color:#fff;padding:10px 16px;border-radius:10px;z-index:40;font-size:14px;max-width:90%;text-align:center}
+.login{max-width:380px;margin:60px auto}
+.note{background:var(--note);border:1px solid var(--note-line);border-radius:12px;padding:10px 12px;font-size:13.5px;margin-bottom:12px}
+.tema{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tema button{border:1px solid var(--line);background:var(--field);color:var(--ink);border-radius:12px;padding:12px 6px;font-weight:600;cursor:pointer}
+.tema button.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc) inset}
+.tema span{display:block;font-size:22px;margin-bottom:2px}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titulo">Gestão Open Bar</h1>
+  <span class="sync" id="sync">…</span>
+  <button id="btnConfig" title="Configurações" aria-label="Configurações">⚙️</button>
+</header>
+<main id="app"></main>
+<nav class="tabs" id="tabs">
+  <a href="#inicio" data-tab="inicio"><span class="i">🏠</span>Início</a>
+  <a href="#estoque" data-tab="estoque"><span class="i">📦</span>Estoque</a>
+  <a href="#compras" data-tab="compras"><span class="i">🛒</span>Compras</a>
+  <a href="#eventos" data-tab="eventos"><span class="i">🎉</span>Eventos</a>
+  <a href="#orcamento" data-tab="orcamento"><span class="i">🧮</span>Orçamento</a>
+</nav>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
