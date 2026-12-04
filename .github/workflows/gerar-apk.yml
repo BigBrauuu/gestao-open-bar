@@ -53,7 +53,9 @@ jobs:
           B="$RUNNER_TEMP/build"
           mkdir -p "$B/www/vendor"
           cp "$APP/index.html" "$APP/app.js" "$APP/config.js" "$APP/manifest.json" "$APP/sw.js" "$B/www/"
-          echo "window.APP_VERSAO = ${{ github.run_number }};" > "$B/www/versao.js"
+          NOV="$APP/NOVIDADES.md"; [ -f "$NOV" ] || NOV=/dev/null
+          node -e 'const fs=require("fs"); const t=fs.readFileSync(process.argv[2],"utf8"); fs.writeFileSync(process.argv[1], "window.APP_VERSAO = " + process.argv[3] + ";\nwindow.APP_NOVIDADES = " + JSON.stringify(t) + ";\n");' "$B/www/versao.js" "$NOV" "${{ github.run_number }}"
+          cat "$B/www/versao.js"
           cp -r "$APP/icons" "$B/www/"
           cd "$B"
           npm init -y > /dev/null
