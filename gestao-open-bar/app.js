@@ -84,21 +84,34 @@ async function loadSupabase() {
   for (const src of SB_LIBS) { try { await loadScript(src); if (window.supabase) return; } catch (e) { err = e; } }
   throw err || new Error('Biblioteca do Supabase indisponível');
 }
-const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, config: {} });
+// Mensagens de erro sempre em português simples. O texto técnico original fica guardado
+// só para o "Contate o Bryan".
 const ERROS_PT = [
   [/invalid login credentials/i, 'E-mail ou senha incorretos.'],
   [/already registered|already exists/i, 'Já existe uma conta com esse e-mail. Use a aba Entrar.'],
   [/password should be at least|weak password/i, 'A senha precisa ter pelo menos 6 caracteres.'],
   [/unable to validate email|invalid email|email address .* is invalid/i, 'Esse e-mail não parece válido.'],
   [/email not confirmed/i, 'Seu e-mail ainda não foi confirmado. Abra o link que chegou no seu e-mail.'],
-  [/signups not allowed|signup.*disabled/i, 'A criação de contas está desativada no servidor. Fale com a equipe que fez o programa.'],
+  [/signups? not allowed|signup.*disabled/i, 'A criação de contas está desativada. Contate o Bryan.'],
   [/rate limit|too many/i, 'Muitas tentativas seguidas. Espere um minuto e tente de novo.'],
-  [/failed to fetch|network/i, 'Sem conexão com a internet.']
+  [/jwt|token|session/i, 'Sua sessão precisa ser renovada. O app está tentando de novo sozinho.'],
+  [/permission denied|row-level security|42501/i, 'Sem permissão para acessar os dados. Contate o Bryan.'],
+  [/failed to fetch|network|load failed|timeout|fetcherror|err_|offline|internet/i, 'Sem conexão com a internet.'],
+  [/sou_membro|PGRST202|could not find the function/i, 'O banco de dados precisa ser atualizado. Contate o Bryan.']
 ];
-const traduz = m => { m = String(m || ''); for (const [r, t] of ERROS_PT) if (r.test(m)) return t; return m; };
+const traduz = m => { m = String((m && m.message) || m || ''); for (const [r, t] of ERROS_PT) if (r.test(m)) return t; return 'Algo deu errado. Tente de novo em instantes.'; };
+// erro de rede (sem internet, servidor inacessível) — esses o app resolve sozinho tentando de novo
+const ehRede = e => {
+  if (!e) return false;
+  if (e.status === 0) return true;
+  const t = String((e.name || '') + ' ' + (e.message || e) + ' ' + (e.details || ''));
+  return !e.code && /fetch|network|load failed|timeout|retryable|ERR_|aborted|offline/i.test(t);
+};
+const tecnico = e => { try { return String((e && (e.message || e.error_description)) || e || '').slice(0, 300); } catch (x) { return ''; } };
 
+const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, config: {} });
 const SupaStore = {
-  sb: null, server: vazioSrv(), outbox: [], muted: false, flushing: false, started: false, chan: null, retryT: null,
+  sb: null, server: vazioSrv(), outbox: [], muted: false, flushing: false, started: false, chan: null, retryT: null, recT: null,
   K_OUT: 'gestao_open_bar_fila', K_CACHE: 'gestao_open_bar_cache',
   async init() {
     await loadSupabase();
@@ -106,18 +119,71 @@ const SupaStore = {
     this.sb = window.supabase.createClient(c.url, c.anonKey, { auth: { persistSession: true, autoRefreshToken: true } });
     try { this.outbox = JSON.parse(localStorage.getItem(this.K_OUT) || '[]'); } catch (e) { this.outbox = []; }
     this.sb.auth.onAuthStateChange((ev, session) => {
-      if (ev === 'SIGNED_OUT') { this.stop(); state.user = null; state.acesso = null; state.ready = true; emit(); return; }
+      if (ev === 'SIGNED_OUT') { if (this.saindo) { this.stop(); state.user = null; state.acesso = null; state.ready = true; emit(); } return; }
       if (session && (ev === 'USER_UPDATED' || ev === 'TOKEN_REFRESHED')) { state.user = session.user; updSync(); }
       if (session && ev === 'SIGNED_IN' && !this.started && !this.entrando) setTimeout(() => this.entrarSessao(session.user), 0);
     });
-    let sess = null;
-    try { sess = (await this.sb.auth.getSession()).data?.session; } catch (e) { }
+    let sess = null, sessErr = null;
+    try { const r = await this.sb.auth.getSession(); sess = r.data?.session; sessErr = r.error; } catch (e) { sessErr = e; }
     const cache = this.lerCache();
+    let temToken = false; try { temToken = Object.keys(localStorage).some(k => /^sb-.*-auth-token$/.test(k)); } catch (e) { }
     if (sess) this.entrarSessao(sess.user);
-    else if (!navigator.onLine && cache?.email) { state.user = { email: cache.email, user_metadata: { nome: cache.nome } }; state.acesso = 'ok'; this.start(); }
+    else if (cache?.email && (temToken || ehRede(sessErr))) this.abrirOffline(cache);   // sem internet: abre com o que tem guardado
     else { state.ready = true; emit(); }
-    window.addEventListener('online', () => { if (this.started) this.refetch().then(() => this.flush()); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && this.started && navigator.onLine) this.refetch().then(() => this.flush()); });
+    // Economia de internet: só fica conectado enquanto o app está aberto na tela.
+    // Em segundo plano, fecha a conexão em tempo real e para as tentativas.
+    window.addEventListener('online', () => { if (!document.hidden) this.reconectar(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.pausar(); else this.retomar(); });
+    // enquanto estiver aberto e sem conexão/com erro, tenta de novo sozinho a cada 10 segundos
+    setInterval(() => { if (!document.hidden && this.started && (state.offline || state.syncErro || this.outbox.length)) this.reconectar(); }, 10000);
+  },
+  pausar() {
+    this.pausadoEm = Date.now();
+    clearTimeout(this.retryT);
+    try { if (this.chan) this.sb.removeChannel(this.chan); } catch (e) { }
+    this.chan = null;
+  },
+  async retomar() {
+    if (!this.started) return;
+    const fora = Date.now() - (this.pausadoEm || 0);
+    this.pausadoEm = 0;
+    if (!this.chan && !this.offlineSemSessao) this.assinar();
+    // voltou rápido (menos de 30 s): só envia o que estiver na fila
+    if (fora < 30000 && !state.offline && !state.syncErro) { this.flush(); return; }
+    this.reconectar();
+  },
+  abrirOffline(cache) {
+    state.user = { email: cache.email, user_metadata: { nome: cache.nome } };
+    state.acesso = 'ok'; state.offline = true; this.offlineSemSessao = true;
+    this.start();
+  },
+  marcarRede(ok, erro) {
+    if (ok) { state.offline = false; state.syncErro = ''; state.erroTecnico = ''; }
+    else if (ehRede(erro)) { state.offline = true; state.erroTecnico = tecnico(erro); }
+    else { state.syncErro = traduz(erro); state.erroTecnico = tecnico(erro); }
+    updSync();
+  },
+  // tenta voltar a falar com o servidor: renova a sessão, busca os dados e envia a fila
+  async reconectar() {
+    if (this.reconectando || !this.sb) return;
+    if (!this.started && !state.user) return;
+    this.reconectando = true;
+    try {
+      if (this.offlineSemSessao) {
+        const r = await this.sb.auth.getSession().catch(e => ({ error: e }));
+        const s = r?.data?.session;
+        if (!s) {
+          if (r?.error && !ehRede(r.error)) { this.stop(); state.user = null; state.acesso = null; state.offline = false; emit(); toast('Entre de novo na sua conta'); }
+          return;
+        }
+        this.offlineSemSessao = false; state.user = s.user;
+      }
+      const ok = await this.refetch();
+      if (ok) {
+        await this.flush();
+        if (!document.hidden && (state.rtErro || !this.chan)) this.assinar();
+      }
+    } finally { this.reconectando = false; }
   },
   // confere se a pessoa tem nome e o código da equipe antes de abrir os dados
   async entrarSessao(user) {
@@ -131,25 +197,28 @@ const SupaStore = {
   async checarAcesso() {
     const u = state.user; const cache = this.lerCache();
     const temNome = !!(u?.user_metadata?.nome || '').trim();
-    if (!navigator.onLine) { if (cache?.email === u?.email) { state.acesso = 'ok'; return true; } }
-    const { data, error } = await this.sb.rpc('sou_membro');
+    const mesmoAparelho = cache?.email && cache.email === u?.email;
+    let res;
+    try { res = await this.sb.rpc('sou_membro'); } catch (e) { res = { error: e }; }
+    const { data, error } = res;
     if (error) {
-      if (/sou_membro|PGRST202|could not find the function/i.test(error.message + ' ' + error.code)) {
-        state.acesso = { erro: 'O banco de dados precisa ser atualizado (rode o arquivo supabase.sql novo no Supabase).' };
-        return false;
+      if (ehRede(error) || /jwt|token/i.test(error.message || '')) {
+        if (mesmoAparelho) { state.acesso = 'ok'; this.marcarRede(false, error); return true; }
+        state.acesso = { erro: 'Sem conexão com a internet. Para entrar pela primeira vez neste celular, é preciso estar conectado.', tecnico: tecnico(error), auto: true };
+        this.agendarAcesso(); return false;
       }
-      if (cache?.email === u?.email) { state.acesso = 'ok'; state.syncErro = traduz(error.message); return true; }
-      state.acesso = { erro: traduz(error.message) }; return false;
+      state.acesso = { erro: traduz(error), tecnico: tecnico(error) }; return false;
     }
     if (data === true && temNome) { state.acesso = 'ok'; return true; }
     state.acesso = { semNome: !temNome, semCodigo: data !== true }; return false;
   },
+  agendarAcesso() { clearTimeout(this.acT); this.acT = setTimeout(() => { if (state.user && state.acesso && state.acesso.auto) this.entrarSessao(state.user); }, 8000); },
   async completarPerfil(nome, codigo) {
     const meta = {};
     if (nome) meta.nome = nome.trim();
     if (codigo) meta.codigo = codigo.trim().toUpperCase();
     const { error } = await this.sb.auth.updateUser({ data: meta });
-    if (error) throw error;
+    if (error) throw new Error(traduz(error));
     await this.sb.auth.refreshSession();
     const { data } = await this.sb.auth.getUser();
     if (data?.user) state.user = data.user;
@@ -158,60 +227,90 @@ const SupaStore = {
     return ok;
   },
   async entrar(email, senha) {
-    const { error } = await this.sb.auth.signInWithPassword({ email, password: senha });
-    if (error) throw new Error(traduz(error.message));
+    let r; try { r = await this.sb.auth.signInWithPassword({ email, password: senha }); } catch (e) { r = { error: e }; }
+    if (r.error) throw new Error(traduz(r.error));
   },
   async criarConta(nome, email, senha, codigo) {
-    const { data, error } = await this.sb.auth.signUp({ email, password: senha, options: { data: { nome: nome.trim(), codigo: codigo.trim().toUpperCase() } } });
-    if (error) throw new Error(traduz(error.message));
-    return !!data?.session; // false = precisa confirmar o e-mail
+    let r; try { r = await this.sb.auth.signUp({ email, password: senha, options: { data: { nome: nome.trim(), codigo: codigo.trim().toUpperCase() } } }); } catch (e) { r = { error: e }; }
+    if (r.error) throw new Error(traduz(r.error));
+    return !!r.data?.session; // false = precisa confirmar o e-mail
   },
   lerCache() { try { return JSON.parse(localStorage.getItem(this.K_CACHE) || 'null'); } catch (e) { return null; } },
   salvarCache() { try { localStorage.setItem(this.K_CACHE, JSON.stringify({ email: state.user?.email, nome: state.user?.user_metadata?.nome || '', server: this.server })); } catch (e) { } },
   salvarFila() { try { localStorage.setItem(this.K_OUT, JSON.stringify(this.outbox)); } catch (e) { } },
+  assinar() {
+    try { if (this.chan) this.sb.removeChannel(this.chan); } catch (e) { }
+    this.chan = this.sb.channel('gestao-open-bar-' + Date.now())
+      .on('postgres_changes', { event: '*', schema: 'public' }, p => this.onChange(p))
+      .subscribe(st => { state.rtErro = /ERROR|TIMED_OUT|CLOSED/.test(st || ''); });
+  },
   async start() {
     if (this.started) return; this.started = true;
     const cache = this.lerCache();
     if (cache && cache.email === state.user?.email && cache.server) { this.server = { ...vazioSrv(), ...cache.server }; state.ready = true; this.recompute(); }
     else { this.server = vazioSrv(); state.ready = false; emit(); }
-    this.chan = this.sb.channel('gestao-open-bar')
-      .on('postgres_changes', { event: '*', schema: 'public' }, p => this.onChange(p))
-      .subscribe(st => { state.rtErro = /ERROR|TIMED_OUT/.test(st || ''); });
+    if (this.offlineSemSessao) { state.ready = true; this.recompute(); return; }
+    this.assinar();
     await this.refetch();
     this.flush();
   },
   stop() {
-    if (this.chan) { this.sb.removeChannel(this.chan); this.chan = null; }
-    this.started = false;
+    try { if (this.chan) this.sb.removeChannel(this.chan); } catch (e) { }
+    this.chan = null; this.started = false;
   },
   onChange(p) {
     const t = p.table; if (!(t in this.server)) return;
     if (t === 'config') { if ((p.new || {}).id === 'regras') this.server.config = p.new.data || {}; }
     else if (p.eventType === 'DELETE') { const id = (p.old || {}).id; if (id) delete this.server[t][id]; }
-    else if (p.new && p.new.id) this.server[t][p.new.id] = { ...(p.new.data || {}), id: p.new.id };
+    else if (p.new && p.new.id) {
+      this.server[t][p.new.id] = { ...(p.new.data || {}), id: p.new.id };
+      const at = p.new.atualizado_em; if (at) { this.server._sinc = this.server._sinc || {}; if (at > (this.server._sinc[t] || '')) this.server._sinc[t] = at; }
+    }
     clearTimeout(this.cacheT); this.cacheT = setTimeout(() => this.salvarCache(), 800);
     this.recompute();
   },
+  // Busca no servidor. Na primeira vez baixa tudo; depois, só os registros alterados
+  // desde a última busca + a lista de ids (para saber o que foi apagado).
   async refetch() {
-    if (navigator.onLine) {
-      try {
-        const srv = vazioSrv();
-        for (const t of COLS) {
+    let ok = false;
+    try {
+      const sinc = { ...(this.server._sinc || {}) };
+      const srv = { ...vazioSrv(), _sinc: sinc };
+      for (const t of COLS) {
+        const antes = this.server[t] || {};
+        const desde = sinc[t];
+        const tab = {};
+        if (desde) {
+          // ids atuais (leve) para detectar exclusões
+          const ids = new Set();
           for (let from = 0; ; from += 1000) {
-            const { data, error } = await this.sb.from(t).select('id,data').range(from, from + 999);
+            const { data, error } = await this.sb.from(t).select('id').range(from, from + 999);
             if (error) throw error;
-            data.forEach(r => srv[t][r.id] = { ...(r.data || {}), id: r.id });
+            data.forEach(r => ids.add(r.id));
             if (data.length < 1000) break;
           }
+          Object.keys(antes).forEach(id => { if (ids.has(id)) tab[id] = antes[id]; });
         }
-        const { data: cfg, error } = await this.sb.from('config').select('data').eq('id', 'regras').maybeSingle();
-        if (error) throw error;
-        srv.config = cfg?.data || {};
-        this.server = srv; this.salvarCache();
-        state.syncErro = '';
-      } catch (e) { state.syncErro = traduz(e.message || e); }
-    }
+        let maior = desde || '';
+        for (let from = 0; ; from += 1000) {
+          let q = this.sb.from(t).select('id,data,atualizado_em');
+          if (desde) q = q.gte('atualizado_em', desde);
+          const { data, error } = await q.range(from, from + 999);
+          if (error) throw error;
+          data.forEach(r => { tab[r.id] = { ...(r.data || {}), id: r.id }; if ((r.atualizado_em || '') > maior) maior = r.atualizado_em; });
+          if (data.length < 1000) break;
+        }
+        srv[t] = tab; if (maior) sinc[t] = maior;
+      }
+      const { data: cfg, error } = await this.sb.from('config').select('data').eq('id', 'regras').maybeSingle();
+      if (error) throw error;
+      srv.config = cfg?.data || {};
+      this.server = srv; this.salvarCache();
+      this.ultimaBusca = Date.now();
+      this.marcarRede(true); ok = true;
+    } catch (e) { this.marcarRede(false, e); }
     state.ready = true; this.recompute();
+    return ok;
   },
   // aplica uma alteração num conjunto de dados (sem modificar objetos compartilhados)
   aplicar(m, op) {
@@ -237,33 +336,32 @@ const SupaStore = {
     return this.sb.from(op.t).delete().eq('id', op.id);
   },
   async flush() {
-    if (this.flushing || !this.started) return;
+    if (this.flushing || !this.started || this.offlineSemSessao) return;
     this.flushing = true;
     try {
-      while (this.outbox.length && navigator.onLine) {
+      while (this.outbox.length) {
         const op = this.outbox[0]; let res;
-        try { res = await this.exec(op); } catch (e) { res = { error: { message: String(e.message || e) } }; }
+        try { res = await this.exec(op); } catch (e) { res = { error: e }; }
         if (res.error) {
-          const msg = res.error.message || '';
           // só descarta erros de dado inválido; o resto fica na fila e tenta de novo
           const code = String(res.error.code || '');
-          const temporario = !(/^2[23]/.test(code) || code === 'P0001');
-          state.syncErro = traduz(msg);
-          if (temporario) { clearTimeout(this.retryT); this.retryT = setTimeout(() => this.flush(), 8000); break; }
-          toast('Erro ao salvar: ' + traduz(msg)); this.outbox.shift();
+          const descartar = /^2[23]/.test(code) || code === 'P0001';
+          this.marcarRede(false, res.error);
+          if (!descartar) { clearTimeout(this.retryT); if (!document.hidden) this.retryT = setTimeout(() => this.flush(), 8000); break; }
+          toast('Um lançamento não pôde ser salvo: ' + traduz(res.error)); this.outbox.shift();
         } else {
           // o servidor devolve o registro atualizado: ele passa a ser a verdade
           if (op.k === 'del') delete this.server[op.t][op.id];
           else if (op.t === 'config') this.server.config = res.data || this.server.config;
           else if (res.data) this.server[op.t][op.id] = { ...res.data, id: op.id };
           this.outbox.shift();
-          state.syncErro = '';
+          this.marcarRede(true);
         }
         this.salvarFila();
       }
     } finally { this.flushing = false; this.salvarCache(); this.recompute(); }
   },
-  async tentarDeNovo() { state.syncErro = ''; updSync(); await this.refetch(); await this.flush(); },
+  async tentarDeNovo() { await this.reconectar(); },
   newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); },
   add(col, obj) { const id = this.newId(); const d = { ...obj }; delete d.id; this.push({ k: 'merge', t: col, id, patch: d }); return id; },
   update(col, id, patch) { const d = { ...patch }; delete d.id; this.push({ k: 'merge', t: col, id, patch: d }); },
@@ -278,10 +376,12 @@ const SupaStore = {
     });
   },
   async sair() {
-    if (this.outbox.length && !confirm('Ainda há ' + this.outbox.length + ' alteração(ões) não enviadas (sem internet). Se sair agora, elas serão perdidas. Sair mesmo assim?')) return;
+    if (this.outbox.length && !confirm('Ainda há ' + this.outbox.length + ' lançamento(s) que não foram enviados por falta de internet. Se sair agora, eles serão perdidos. Sair mesmo assim?')) return;
+    this.saindo = true;
     this.outbox = []; this.salvarFila();
     try { localStorage.removeItem(this.K_CACHE); } catch (e) { }
-    await this.sb.auth.signOut();
+    try { await this.sb.auth.signOut(); } catch (e) { }
+    this.stop(); state.user = null; state.acesso = null; state.offline = false; state.syncErro = ''; state.ready = true; this.saindo = false; emit();
   }
 };
 let store = LocalStore;
@@ -321,12 +421,15 @@ function salvarEvento(old, ev) {
 function excluirEvento(ev) {
   store.batch(() => {
     if (ev.baixado) ev.itens.forEach(it => { if (prod(it.produtoId)) store.inc('produtos', it.produtoId, 'estoque', it.qtd); });
-    state.gastos.filter(g => g.eventoId === ev.id).forEach(g => store.remove('gastos', g.id));
+    state.gastos.filter(g => g.eventoId === ev.id).forEach(g => {
+      if (g.produtoId && g.qtd && prod(g.produtoId)) store.inc('produtos', g.produtoId, 'estoque', g.qtd);   // devolve ao estoque
+      store.remove('gastos', g.id);
+    });
     store.remove('eventos', ev.id);
   });
 }
 const gastosDe = id => state.gastos.filter(g => g.eventoId === id).sort((a, b) => (a.criadoEm || 0) - (b.criadoEm || 0));
-const somaGastos = id => gastosDe(id).reduce((s, g) => s + (Number(g.valor) || 0), 0);
+const somaGastos = id => gastosDe(id).reduce((s, g) => s + (Number(g.valor) || 0) + (Number(g.qtd) || 0) * (Number(g.custoUnit) || 0), 0);
 const custoItens = ev => (ev.itens || []).reduce((s, it) => s + it.qtd * (it.custoUnit || 0), 0);
 const lucroEvento = (ev, gastosExtra) => (Number(ev.preco) || 0) - custoItens(ev) - (Number(ev.outrosCustos) || 0) - (gastosExtra ?? (ev.id ? somaGastos(ev.id) : 0));
 const eventoPendente = ev => !!ev.pendente;
@@ -376,7 +479,7 @@ function openSheet(title, html, mount) {
   return sh;
 }
 let tab = 'inicio', pendingRender = false;
-const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config'];
+const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config', 'relatorios'];
 function navTo(t) {
   if (!TABS.includes(t)) t = 'inicio';
   if (t === tab) { window.scrollTo(0, 0); return; }
@@ -425,8 +528,7 @@ function updSync() {
   $('.n', chip).textContent = state.mode === 'local' ? 'Neste aparelho' : (nomeUsuario() || '…');
   chip.title = { ok: 'Sincronizado', erro: 'Problema na sincronização', offline: 'Sem internet', local: 'Modo local' }[s];
 }
-window.addEventListener('online', () => { state.offline = false; updSync(); });
-window.addEventListener('offline', () => { state.offline = true; updSync(); });
+window.addEventListener('offline', () => { if (state.mode === 'cloud') { state.offline = true; updSync(); } });
 
 function render() {
   pendingRender = false;
@@ -436,18 +538,18 @@ function render() {
   if (state.mode === 'cloud' && state.ready && !state.user) return renderLogin();
   if (state.mode === 'cloud' && state.user && state.acesso && state.acesso !== 'ok') return renderAcesso();
   if (!state.ready) { app.innerHTML = '<div class="empty">Carregando…</div>'; return; }
-  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig })[tab]();
+  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios })[tab]();
 }
 
 // ---------------------------------------------------------------- status da sincronização (toque no nome)
 function abrirStatus() {
   const s = situacao(); const contato = (window.SUPORTE_CONTATO || '').trim();
   const pend = SupaStore.outbox.length;
+  const det = state.erroTecnico ? `<details class="tec"><summary>Contate o Bryan</summary><p class="small" style="margin:6px 0 0">Tire um print desta tela e mande para o Bryan.</p><code>${esc(state.erroTecnico)}</code></details>` : '';
   const msgs = {
-    ok: `<div class="stbox ok"><b>✅ Tudo sincronizado</b><p>O que você lança aparece na hora para toda a equipe.${pend ? ` (${pend} alteração(ões) sendo enviadas agora.)` : ''}</p></div>`,
-    offline: `<div class="stbox bad"><b>❗ Sem internet</b><p>Pode continuar usando normalmente. ${pend ? `<b>${pend} alteração(ões)</b> estão guardadas neste celular e` : 'O que você lançar fica guardado neste celular e'} será enviado sozinho quando a internet voltar.</p></div>`,
-    erro: `<div class="stbox bad"><b>❗ Não foi possível sincronizar</b><p>O app não conseguiu falar com o servidor. O que você lançar fica guardado neste celular.</p>
-      <p><b>Entre em contato com a equipe que fez o programa</b>${contato ? `: ${esc(contato)}` : ''} e mostre esta tela.</p><p class="small muted">Detalhe técnico: ${esc(state.syncErro)}${pend ? ` · ${pend} na fila` : ''}</p></div>`,
+    ok: `<div class="stbox ok"><b>✅ Tudo sincronizado</b><p>O que você lança aparece na hora para toda a equipe.${pend ? ` (${pend} lançamento(s) sendo enviados agora.)` : ''}</p></div>`,
+    offline: `<div class="stbox bad"><b>📶 Sem internet no momento</b><p>Pode continuar usando normalmente. ${pend ? `<b>${pend} lançamento(s)</b> estão guardados neste celular e` : 'O que você lançar fica guardado neste celular e'} será enviado sozinho quando a internet voltar.</p><p class="small muted">O app tenta reconectar sozinho a cada 10 segundos.</p>${det}</div>`,
+    erro: `<div class="stbox bad"><b>❗ Não foi possível sincronizar</b><p>${esc(state.syncErro)}</p><p>O que você lançar fica guardado neste celular. Se o problema continuar, <b>contate o Bryan</b>${contato ? `: ${esc(contato)}` : ''}.</p>${det}</div>`,
     local: `<div class="stbox"><b>📱 Modo local</b><p>Os dados ficam só neste aparelho. Para sincronizar com a equipe, o app precisa ser configurado com o banco de dados.</p></div>`
   };
   openSheet(state.mode === 'local' ? 'Sincronização' : 'Olá, ' + nomeUsuario() + '!', `
@@ -455,7 +557,7 @@ function abrirStatus() {
     ${msgs[s]}
     <div class="btns">${s === 'erro' || s === 'offline' ? '<button class="btn" id="stRetry">Tentar de novo</button>' : ''}
     ${state.mode === 'cloud' ? '<button class="btn sec" id="stSair">Sair da conta</button>' : ''}</div>`, (el, sh) => {
-    const r = $('#stRetry', el); if (r) r.onclick = async () => { r.disabled = true; r.textContent = 'Tentando…'; state.offline = !navigator.onLine; await SupaStore.tentarDeNovo(); sh.close(); toast(situacao() === 'ok' ? 'Sincronizado ✔' : 'Ainda com problema'); };
+    const r = $('#stRetry', el); if (r) r.onclick = async () => { r.disabled = true; r.textContent = 'Tentando…'; await SupaStore.tentarDeNovo(); sh.close(); toast(situacao() === 'ok' ? 'Conectado e sincronizado ✔' : (situacao() === 'offline' ? 'Ainda sem internet. Seus lançamentos estão guardados.' : 'Ainda com problema')); };
     const x = $('#stSair', el); if (x) x.onclick = async () => { sh.close(); await SupaStore.sair(); };
   });
 }
@@ -477,7 +579,7 @@ function renderLogin() {
       ${cr ? `<label class="f">Código da equipe<input name="codigo" required autocomplete="off" autocapitalize="characters" placeholder="Peça para o responsável"><span class="hint">Só quem tem o código vê os dados. Ele é pedido uma vez só.</span></label>` : ''}
       <button class="btn big" id="bAuth">${cr ? 'Criar minha conta' : 'Entrar'}</button>
       <p class="small muted center">${cr ? 'Já tem conta? <a href="#" data-m="entrar">Entrar</a>' : 'Primeira vez? <a href="#" data-m="criar">Criar uma conta</a>'}</p>
-      ${cr ? '' : '<p class="small muted center">Esqueceu a senha? Fale com a equipe que fez o programa.</p>'}
+      ${cr ? '' : '<p class="small muted center">Esqueceu a senha? Contate o Bryan.</p>'}
     </form></div>`;
   $$('[data-m]', app).forEach(b => b.onclick = e => { e.preventDefault(); authModo = b.dataset.m; renderLogin(); });
   bindOlhos(app);
@@ -496,7 +598,8 @@ function bindOlhos(el) { $$('.eye', el).forEach(b => b.onclick = () => { const i
 function renderAcesso() {
   const a = state.acesso || {};
   if (a.erro) {
-    app.innerHTML = `<div class="auth"><div class="card"><h2>❗ Não foi possível abrir</h2><p>${esc(a.erro)}</p><p>Se continuar, entre em contato com a equipe que fez o programa${window.SUPORTE_CONTATO ? ': ' + esc(window.SUPORTE_CONTATO) : ''}.</p>
+    app.innerHTML = `<div class="auth"><div class="card"><h2>${a.auto ? '📶 Sem conexão' : '❗ Não foi possível abrir'}</h2><p>${esc(a.erro)}</p>${a.auto ? '<p class="small muted">Tentando de novo sozinho…</p>' : `<p>Se continuar, contate o Bryan${window.SUPORTE_CONTATO ? ': ' + esc(window.SUPORTE_CONTATO) : ''}.</p>`}
+      ${a.tecnico ? `<details class="tec"><summary>Contate o Bryan</summary><p class="small" style="margin:6px 0 0">Tire um print desta tela e mande para o Bryan.</p><code>${esc(a.tecnico)}</code></details>` : ''}
       <div class="btns"><button class="btn" id="aRetry">Tentar de novo</button><button class="btn sec" id="aSair">Sair</button></div></div></div>`;
     $('#aRetry').onclick = () => SupaStore.entrarSessao(state.user);
     $('#aSair').onclick = () => SupaStore.sair();
@@ -514,7 +617,7 @@ function renderAcesso() {
     try {
       const ok = await SupaStore.completarPerfil(f.nome?.value || '', f.codigo?.value || '');
       if (!ok) { if (state.acesso && typeof state.acesso === 'object') state.acesso.tentou = true; render(); }
-    } catch (err) { toast(traduz(err.message)); bt.disabled = false; bt.textContent = 'Continuar'; }
+    } catch (err) { toast(err.message); bt.disabled = false; bt.textContent = 'Continuar'; }
   };
 }
 
@@ -543,7 +646,7 @@ function vInicio() {
     gLocal[c.local || 'Sem local'] = (gLocal[c.local || 'Sem local'] || 0) + (c.total || 0);
     c.itens.forEach(it => { const cat = prod(it.produtoId)?.categoria || 'componente'; gCat[cat] += it.qtd * it.valorUnit; });
   });
-  const gRap = state.gastos.filter(g => noPeriodo(g.data)).reduce((s, g) => s + (Number(g.valor) || 0), 0);
+  const gRap = state.gastos.filter(g => noPeriodo(g.data)).reduce((s, g) => s + (Number(g.valor) || 0), 0);  // só anotações antigas em R$
   const evs = state.eventos.filter(e => noPeriodo(e.data));
   const fat = evs.reduce((s, e) => s + (Number(e.preco) || 0), 0);
   const realizados = evs.filter(e => e.status === 'realizado');
@@ -583,11 +686,12 @@ function vInicio() {
   <h3>Próximos eventos</h3>
   <div class="list">${prox.length ? prox.map(rowEvento).join('') : '<div class="empty small">Nenhum evento agendado</div>'}</div>
   <h3>Para onde foi o dinheiro · ${nomeP}</h3>
-  <div class="card">${barras([['Bebidas (compras)', gCat.bebida], ['Componentes (compras)', gCat.componente], ['Gastos anotados em eventos', gRap]].filter(x => x[1] > 0))}</div>
+  <div class="card">${barras([['Bebidas (compras)', gCat.bebida], ['Componentes (compras)', gCat.componente], ['Outros gastos anotados', gRap]].filter(x => x[1] > 0))}</div>
   <h3>Gasto por local de compra · ${nomeP}</h3>
   <div class="card">${barras(Object.entries(gLocal).sort((a, b) => b[1] - a[1]))}</div>
   <h3>Compras nos últimos 6 meses</h3>
-  <div class="card">${barras(Object.entries(meses).map(([k, v]) => [fmtMes(k), v]).filter((x, i, a) => a.slice(0, i + 1).some(y => y[1] > 0)))}</div>`;
+  <div class="card">${barras(Object.entries(meses).map(([k, v]) => [fmtMes(k), v]).filter((x, i, a) => a.slice(0, i + 1).some(y => y[1] > 0)))}</div>
+  <a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Lucro por evento, o que mais sai, onde mais compra</div></div><span class="chev">›</span></a>`;
   $$('[data-per]').forEach(b => b.onclick = () => { periodo = b.dataset.per; render(); });
   const pl = $('[data-pend]'); if (pl) pl.addEventListener('click', () => { filtroEv = 'pend'; }, true);
   bindCommon();
@@ -630,7 +734,8 @@ function formProduto(p, onSaved, nomeInicial) {
       <label class="f">Nome do item<input name="nome" required value="${esc(p.nome)}" placeholder="Ex.: Vodka Smirnoff 998ml"></label>
       <div class="f">Tipo<div class="seg sm" id="segCat"><button type="button" data-c="bebida" class="${p.categoria === 'bebida' ? 'on' : ''}">🍾 Bebida</button><button type="button" data-c="componente" class="${p.categoria === 'componente' ? 'on' : ''}">🧊 Componente</button></div><span class="hint">Componente = gelo, copos, frutas, guardanapos, canudos…</span></div>
       <div class="two"><label class="f">Como é contado<select name="unidade">${UNIDADES.map(u => `<option ${p.unidade === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
-      <label class="f" id="lvol">Volume de cada (ml)<input name="volumeMl" inputmode="numeric" value="${inNum(p.volumeMl)}" placeholder="Ex.: 1000"></label></div>
+      <label class="f" id="lvol">Volume de cada (ml)<input name="volumeMl" inputmode="numeric" value="${inNum(p.volumeMl)}" placeholder="Ex.: 1000"></label>
+      <label class="f" id="lemb">Quantos vêm em cada?<input name="porEmbalagem" inputmode="numeric" value="${inNum(p.porEmbalagem)}" placeholder="Ex.: 50 copos"><span class="hint">Pacote de 50 copos → 50. Assim dá para anotar "20 copos".</span></label></div>
       <div class="two"><label class="f">Quantidade em estoque<input name="estoque" inputmode="decimal" value="${inNum(p.estoque)}" placeholder="0"></label>
       <label class="f">Custo por unidade (R$)<input name="custoMedio" inputmode="decimal" value="${inNum(p.custoMedio)}" placeholder="0,00"></label></div>
       <label class="f">Avisar quando tiver (estoque mínimo)<input name="minimo" inputmode="decimal" value="${inNum(p.minimo)}" placeholder="0 = não avisar">
@@ -641,7 +746,7 @@ function formProduto(p, onSaved, nomeInicial) {
       <div class="btns"><button class="btn" style="flex:1">Salvar</button>${novo ? '' : '<button type="button" class="btn danger" id="del">Excluir</button>'}</div>
     </form>`, (el, sh) => {
     const f = $('#fp', el); let cat = p.categoria;
-    const tv = () => { $('#lvol', el).style.visibility = cat === 'bebida' ? '' : 'hidden'; };
+    const tv = () => { $('#lvol', el).style.display = cat === 'bebida' ? '' : 'none'; $('#lemb', el).style.display = cat === 'bebida' ? 'none' : ''; };
     $$('#segCat button', el).forEach(b => b.onclick = () => {
       cat = b.dataset.c; $$('#segCat button', el).forEach(x => x.classList.toggle('on', x === b));
       if (novo) f.unidade.value = cat === 'bebida' ? 'garrafa' : 'un';
@@ -650,7 +755,7 @@ function formProduto(p, onSaved, nomeInicial) {
     if (novo && !p.nome) setTimeout(() => f.nome.focus(), 50);
     f.onsubmit = e => {
       e.preventDefault();
-      const d = { nome: f.nome.value.trim(), categoria: cat, unidade: f.unidade.value, volumeMl: cat === 'bebida' ? num(f.volumeMl.value) : 0, estoque: num(f.estoque.value), minimo: num(f.minimo.value), custoMedio: num(f.custoMedio.value) };
+      const d = { nome: f.nome.value.trim(), categoria: cat, unidade: f.unidade.value, volumeMl: cat === 'bebida' ? num(f.volumeMl.value) : 0, porEmbalagem: cat === 'bebida' ? 0 : num(f.porEmbalagem.value), estoque: num(f.estoque.value), minimo: num(f.minimo.value), custoMedio: num(f.custoMedio.value) };
       if (!d.nome) return;
       let id;
       if (novo) id = store.add('produtos', { ...d, criadoEm: Date.now() }); else { id = p.id; store.update('produtos', p.id, d); }
@@ -831,7 +936,7 @@ function vEventos() {
   else E.sort((a, b) => (b.data || '').localeCompare(a.data || ''));
   const real = state.eventos.filter(e => e.status === 'realizado');
   app.innerHTML = `<h2>Eventos</h2>
-    <button class="rapido" data-act="gastoRapido"><span>⚡</span><div><b>Gasto rápido</b><small>Está no evento? Anote só o valor agora e complete o resto depois.</small></div></button>
+    <button class="rapido" data-act="gastoRapido"><span>⚡</span><div><b>Gasto rápido</b><small>Está no evento? Anote o que saiu (ex.: 1 L de vodka, 20 copos) e complete o resto depois.</small></div></button>
     <div class="chips">${[['prox', 'A realizar'], ...(nPend ? [['pend', `⚠️ Completar (${nPend})`]] : []), ['real', 'Realizados'], ['todos', 'Todos']].map(([k, l]) => `<button class="chip ${filtroEv === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
     ${filtroEv === 'real' && real.length ? `<div class="grid" style="margin-bottom:12px"><div class="kpi"><div class="l">Faturado</div><div class="v">${brl(real.reduce((s, e) => s + (Number(e.preco) || 0), 0))}</div></div><div class="kpi"><div class="l">Lucro total</div><div class="v">${brl(real.reduce((s, e) => s + lucroEvento(e), 0))}</div></div></div>` : ''}
     <div class="list">${E.length ? E.map(rowEvento).join('') : '<div class="empty">Nenhum evento aqui.<br>Crie um em <b>＋ Evento</b>, use o <b>Gasto rápido</b> ou salve um orçamento.</div>'}</div>
@@ -841,38 +946,123 @@ function vEventos() {
 }
 
 // Gasto rápido: valor + o quê + qual evento. Se não houver evento, cria um "a completar".
-const CATS_GASTO = ['Bebida', 'Gelo', 'Descartáveis', 'Frutas', 'Transporte', 'Equipe', 'Alimentação', 'Outro'];
+// Gasto rápido = anotar O QUE saiu do estoque durante o evento e QUANTO (com unidade).
+// Ex.: 500 ml de vodka, 1 L, 20 copos, 1 embalagem de copos. Sai do estoque na hora.
+function unidadesDe(p) {
+  if (!p) return [];
+  const u = p.unidade || 'un';
+  const ops = [];
+  if (p.volumeMl > 0) { ops.push({ id: 'ml', nome: 'ml', fator: 1 / p.volumeMl }); ops.push({ id: 'L', nome: 'litro(s)', fator: 1000 / p.volumeMl }); }
+  if (u === 'kg') ops.push({ id: 'g', nome: 'g', fator: 0.001 });
+  if (u === 'L' && !(p.volumeMl > 0)) ops.push({ id: 'ml', nome: 'ml', fator: 0.001 });
+  if (p.porEmbalagem > 0) ops.push({ id: 'uni', nome: 'unidade(s)', fator: 1 / p.porEmbalagem });
+  ops.push({ id: 'base', nome: u === 'un' ? 'unidade(s)' : u + (/[aeiou]$/.test(u) ? '(s)' : ''), fator: 1 });
+  return ops;
+}
+const custoConsumo = g => (Number(g.valor) || 0) + (Number(g.qtd) || 0) * (Number(g.custoUnit) || 0);
+function descreveConsumo(g) {
+  if (!g.produtoId && !g.qtd) return (g.categoria || 'Gasto') + (g.descricao ? ' · ' + g.descricao : '');
+  const p = prod(g.produtoId); const nome = p?.nome || g.nome || 'Item';
+  const inf = g.qtdInformada ? fmtN(g.qtdInformada) + ' ' + (g.unidadeInformada || '') : fmtN(g.qtd) + ' ' + (p?.unidade || '');
+  return inf.trim() + ' de ' + nome;
+}
 function gastoRapido(eventoFixo, onSaved) {
   const opcoes = state.eventos.filter(e => e.status !== 'realizado' || e.data === hoje())
     .sort((a, b) => Math.abs(new Date(a.data) - new Date(hoje())) - Math.abs(new Date(b.data) - new Date(hoje()))).slice(0, 5);
   let evSel = eventoFixo || (opcoes.find(e => e.data === hoje())?.id) || '__novo';
-  let cat = '';
+  let pid = '', uni = 'base';
+  // itens mais usados nos gastos rápidos aparecem primeiro
+  const freq = {}; state.gastos.forEach(g => { if (g.produtoId) freq[g.produtoId] = (freq[g.produtoId] || 0) + 1; });
   openSheet('⚡ Gasto rápido', `
     <form id="fg">
-      <label class="f">Quanto gastou?<div class="money"><span>R$</span><input name="valor" inputmode="decimal" placeholder="0,00" required></div></label>
-      <div class="f">Com o quê?<div class="chips wrap" id="gCat">${CATS_GASTO.map(c => `<button type="button" class="chip" data-g="${c}">${c}</button>`).join('')}</div></div>
-      <label class="f">Detalhe (opcional)<input name="desc" placeholder="Ex.: 10 sacos de gelo no posto"></label>
+      <p class="small muted" style="margin-top:-6px">Anote o que saiu do estoque no evento. Sai do estoque na hora; o resto você completa depois.</p>
+      <div class="f">O que saiu?
+        <div class="ac"><input class="acin" id="gItem" placeholder="Digite: vodka, copos, gelo…" autocomplete="off"><div class="acl" hidden></div></div>
+        <div class="chips wrap" id="gSug"></div>
+      </div>
+      <div id="gQtdBox" hidden>
+        <div class="f">Quanto?<div class="qtdrow"><input id="gQtd" inputmode="decimal" placeholder="0"><div class="chips wrap" id="gUni"></div></div></div>
+        <div class="prev" id="gPrev"></div>
+      </div>
       ${eventoFixo ? '' : `<div class="f">De qual evento?<div class="chips wrap" id="gEv">${opcoes.map(e => `<button type="button" class="chip ${evSel === e.id ? 'on' : ''}" data-e="${e.id}">${esc(e.nome || 'Evento')} · ${fmtD(e.data).slice(0, 5)}</button>`).join('')}<button type="button" class="chip ${evSel === '__novo' ? 'on' : ''}" data-e="__novo">➕ Evento novo (completo depois)</button></div></div>`}
-      <div class="sfoot"><span class="small muted">Dá para completar tudo depois</span><button class="btn big">Anotar gasto</button></div>
+      <div id="gJa"></div>
+      <div class="sfoot"><button type="button" class="btn sec big" id="gMais">Anotar e mais um</button><button class="btn big">Anotar</button></div>
     </form>`, (el, sh) => {
-    const f = $('#fg', el);
-    setTimeout(() => f.valor.focus(), 80);
-    $$('[data-g]', el).forEach(b => b.onclick = () => { cat = cat === b.dataset.g ? '' : b.dataset.g; $$('[data-g]', el).forEach(x => x.classList.toggle('on', x.dataset.g === cat)); });
-    $$('[data-e]', el).forEach(b => b.onclick = () => { evSel = b.dataset.e; $$('[data-e]', el).forEach(x => x.classList.toggle('on', x === b)); });
-    f.onsubmit = e => {
-      e.preventDefault();
-      const valor = r2(num(f.valor.value)); if (!(valor > 0)) return toast('Digite o valor gasto');
+    const f = $('#fg', el), inp = $('#gItem', el), list = $('.acl', el);
+    const sug = () => {
+      const P = [...state.produtos].sort((a, b) => (freq[b.id] || 0) - (freq[a.id] || 0) || byNome(a, b)).slice(0, 6);
+      $('#gSug', el).innerHTML = pid ? '' : P.map(p => `<button type="button" class="chip" data-sp="${p.id}">${esc(p.nome)}</button>`).join('');
+      $$('[data-sp]', el).forEach(b => b.onclick = () => escolher(b.dataset.sp));
+    };
+    const prev = () => {
+      const p = prod(pid); if (!p) return;
+      const op = unidadesDe(p).find(o => o.id === uni) || unidadesDe(p).slice(-1)[0];
+      const q = num($('#gQtd', el).value) * op.fator;
+      $('#gPrev', el).innerHTML = q > 0 ? `= <b>${fmtN(q, 3)} ${esc(p.unidade)}</b> · custo ${brl(q * (p.custoMedio || 0))} · fica <b>${fmtN((p.estoque || 0) - q)}</b> no estoque` : `No estoque: ${fmtN(p.estoque)} ${esc(p.unidade)}`;
+    };
+    const escolher = id => {
+      const p = prod(id); if (!p) return;
+      pid = id; inp.value = p.nome; list.hidden = true; inp.classList.remove('warn');
+      const ops = unidadesDe(p); uni = ops[0].id;
+      $('#gUni', el).innerHTML = ops.map(o => `<button type="button" class="chip ${o.id === uni ? 'on' : ''}" data-u="${o.id}">${esc(o.nome)}</button>`).join('');
+      $$('[data-u]', el).forEach(b => b.onclick = () => { uni = b.dataset.u; $$('[data-u]', el).forEach(x => x.classList.toggle('on', x === b)); prev(); });
+      $('#gQtdBox', el).hidden = false; sug(); prev();
+      setTimeout(() => $('#gQtd', el).focus(), 30);
+    };
+    const mostra = () => {
+      const q = inp.value.trim().toLowerCase();
+      if (!q) { list.hidden = true; return; }   // vazio: os atalhos (chips) ficam visíveis
+      const P = [...state.produtos].sort(byNome).filter(p => p.nome.toLowerCase().includes(q)).slice(0, 7);
+      const exato = state.produtos.some(p => p.nome.toLowerCase() === q);
+      list.innerHTML = P.map(p => `<button type="button" data-p="${p.id}"><span>${esc(p.nome)}</span><small>tem ${fmtN(p.estoque)} ${esc(p.unidade)}</small></button>`).join('')
+        + (q && !exato ? `<button type="button" class="new" data-new="1">➕ Cadastrar “${esc(inp.value.trim())}”</button>` : '');
+      list.hidden = !list.innerHTML;
+    };
+    inp.addEventListener('focus', mostra);
+    inp.addEventListener('input', () => { pid = ''; $('#gQtdBox', el).hidden = true; mostra(); sug(); });
+    inp.addEventListener('blur', () => setTimeout(() => { list.hidden = true; }, 200));
+    list.addEventListener('pointerdown', e => e.preventDefault());
+    list.addEventListener('mousedown', e => e.preventDefault());
+    list.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; list.hidden = true;
+      if (b.dataset.p) escolher(b.dataset.p); else { inp.blur(); formProduto(null, id => escolher(id), inp.value.trim()); } });
+    $('#gQtd', el).oninput = prev;
+    $$('[data-e]', el).forEach(b => b.onclick = () => { evSel = b.dataset.e; $$('[data-e]', el).forEach(x => x.classList.toggle('on', x === b)); ja(); });
+    const ja = () => {
+      const G = evSel && evSel !== '__novo' ? gastosDe(evSel).slice(-4).reverse() : [];
+      $('#gJa', el).innerHTML = G.length ? `<div class="small muted" style="margin:6px 0 4px">Já anotado neste evento:</div><div class="small">${G.map(g => '• ' + esc(descreveConsumo(g))).join('<br>')}</div>` : '';
+    };
+    sug(); ja();
+    if (!state.produtos.length) setTimeout(() => inp.focus(), 80);
+    const salvar = continuar => {
+      const p = prod(pid);
+      if (!p) { inp.classList.add('warn'); return toast('Escolha o item na lista (ou cadastre)'); }
+      const op = unidadesDe(p).find(o => o.id === uni) || unidadesDe(p).slice(-1)[0];
+      const informado = num($('#gQtd', el).value); const qtd = r3(informado * op.fator);
+      if (!(qtd > 0)) return toast('Digite a quantidade');
       let eventoId = evSel; let criou = false;
       store.batch(() => {
         if (eventoId === '__novo') {
           eventoId = store.add('eventos', { nome: 'Evento de ' + fmtD(hoje()).slice(0, 5), data: hoje(), status: 'confirmado', convidados: 0, horas: 0, preco: 0, outrosCustos: 0, itens: [], pendente: true, criadoEm: Date.now(), por: nomeUsuario() });
           criou = true;
         }
-        store.add('gastos', { eventoId, valor, categoria: cat || 'Outro', descricao: f.desc.value.trim(), data: hoje(), criadoEm: Date.now(), por: nomeUsuario() });
+        store.add('gastos', { tipo: 'consumo', eventoId, produtoId: p.id, nome: p.nome, qtd, qtdInformada: informado, unidadeInformada: op.id === 'base' ? p.unidade : (op.id === 'uni' ? 'un' : op.id), custoUnit: r3(p.custoMedio || 0), data: hoje(), criadoEm: Date.now(), por: nomeUsuario() });
+        store.inc('produtos', p.id, 'estoque', -qtd);
       });
-      sh.close(); toast(criou ? 'Gasto anotado ✔ Complete o evento depois' : 'Gasto anotado ✔');
+      toast('Anotado: ' + fmtN(informado) + ' ' + (op.id === 'base' ? p.unidade : op.nome) + ' de ' + p.nome + (criou ? ' · complete o evento depois' : ''));
       if (onSaved) onSaved();
+      if (continuar) {
+        if (criou) { evSel = eventoId; const b = $('[data-e="__novo"]', el); if (b) { b.dataset.e = eventoId; b.textContent = 'Evento de ' + fmtD(hoje()).slice(0, 5) + ' (novo)'; } }
+        pid = ''; inp.value = ''; $('#gQtd', el).value = ''; $('#gQtdBox', el).hidden = true; sug(); ja();
+      } else sh.close();
     };
+    f.onsubmit = e => { e.preventDefault(); salvar(false); };
+    $('#gMais', el).onclick = () => salvar(true);
+  });
+}
+function apagarConsumo(g) {
+  store.batch(() => {
+    if (g.produtoId && g.qtd && prod(g.produtoId)) store.inc('produtos', g.produtoId, 'estoque', g.qtd);
+    store.remove('gastos', g.id);
   });
 }
 
@@ -890,7 +1080,7 @@ function formEvento(ev, preset) {
       <label class="f">Situação<select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${ev.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label></div>
       <div class="two"><label class="f">Valor cobrado (R$)<input name="preco" inputmode="decimal" value="${inNum(ev.preco)}"></label>
       <label class="f">Outros custos (R$)<input name="outrosCustos" inputmode="decimal" value="${inNum(ev.outrosCustos)}" placeholder="equipe, transporte…"></label></div>
-      ${novo ? '' : `<h3>Gastos anotados</h3><div id="gastos"></div>`}
+      ${novo ? '' : `<h3>Anotado durante o evento (gasto rápido)</h3><div id="gastos"></div>`}
       <h3>Bebidas e componentes do estoque</h3>
       <div id="itens"></div>
       <button type="button" class="btn sec sm" id="auto" style="margin-top:6px">🧮 Calcular pela regra do orçamento</button>
@@ -904,9 +1094,10 @@ function formEvento(ev, preset) {
     const desenhaGastos = () => {
       const box = $('#gastos', el); if (!box) return;
       const G = gastosDe(ev.id);
-      box.innerHTML = `<div class="list">${G.map(g => `<div class="row" style="cursor:default"><div class="main"><div class="t">${esc(g.categoria || 'Gasto')}${g.descricao ? ' · <span class="muted">' + esc(g.descricao) + '</span>' : ''}</div><div class="d">${fmtD(g.data)}${g.por ? ' · por ' + esc(g.por) : ''}</div></div><div class="r"><b>${brl(g.valor)}</b></div><button type="button" class="rm" data-gdel="${g.id}" aria-label="Apagar gasto">✕</button></div>`).join('') || '<div class="empty small">Nenhum gasto anotado</div>'}</div>
-        <button type="button" class="btn sec sm" id="gAdd">⚡ Anotar gasto</button>`;
-      $$('[data-gdel]', box).forEach(b => b.onclick = () => { if (confirm('Apagar este gasto?')) { store.remove('gastos', b.dataset.gdel); desenhaGastos(); res(); } });
+      box.innerHTML = `<div class="list">${G.map(g => `<div class="row" style="cursor:default"><div class="main"><div class="t">${esc(descreveConsumo(g))}</div><div class="d">${fmtD(g.data)}${g.por ? ' · por ' + esc(g.por) : ''}</div></div><div class="r"><b>${brl(custoConsumo(g))}</b></div><button type="button" class="rm" data-gdel="${g.id}" aria-label="Apagar">✕</button></div>`).join('') || '<div class="empty small">Nada anotado ainda</div>'}</div>
+        <p class="small muted" style="margin:6px 2px">Esses itens já saíram do estoque. Não precisa colocar de novo na lista de baixo.</p>
+        <button type="button" class="btn sec sm" id="gAdd">⚡ Anotar o que saiu</button>`;
+      $$('[data-gdel]', box).forEach(b => b.onclick = () => { const g = state.gastos.find(x => x.id === b.dataset.gdel); if (g && confirm('Apagar esta anotação? O item volta para o estoque.')) { apagarConsumo(g); desenhaGastos(); res(); } });
       $('#gAdd', box).onclick = () => gastoRapido(ev.id, () => { desenhaGastos(); res(); });
     };
     const res = () => {
@@ -915,7 +1106,7 @@ function formEvento(ev, preset) {
       const ci = custoItens(tmp), l = lucroEvento(tmp, g);
       const beb = tmp.itens.filter(i => prod(i.produtoId)?.categoria === 'bebida').reduce((s, i) => s + i.qtd * i.custoUnit, 0);
       const linha = (a, b) => `<div style="display:flex;justify-content:space-between"><span>${a}</span><b class="num">${b}</b></div>`;
-      $('#res', el).innerHTML = linha('Bebidas do estoque', brl(beb)) + linha('Componentes do estoque', brl(ci - beb)) + (g ? linha('Gastos anotados', brl(g)) : '') + linha('Outros custos', brl(tmp.outrosCustos)) +
+      $('#res', el).innerHTML = linha('Bebidas do estoque', brl(beb)) + linha('Componentes do estoque', brl(ci - beb)) + (g ? linha('Anotado no gasto rápido', brl(g)) : '') + linha('Outros custos', brl(tmp.outrosCustos)) +
         `<div class="total" style="border-top:1px solid var(--line);margin-top:6px"><span>Lucro</span><span class="${l < 0 ? 'neg' : 'pos'}">${brl(l)}</span></div>
         ${tmp.preco ? `<div class="small muted">Margem sobre o valor cobrado: ${fmtN(l / tmp.preco * 100, 1)}%</div>` : '<div class="small muted">Informe o valor cobrado para ver o lucro.</div>'}`;
     };
@@ -953,6 +1144,77 @@ function formEvento(ev, preset) {
       $('#del', el).onclick = () => { if (confirm('Excluir este evento e os gastos anotados nele?' + (ev.baixado ? ' Os itens voltam para o estoque.' : ''))) { excluirEvento(ev); sh.close(); toast('Evento excluído'); } };
     }
   });
+}
+
+
+// ---------------------------------------------------------------- RELATÓRIOS (gráficos)
+let perRel = 6;
+function colunas(pares, id) {
+  // gráfico de colunas simples (uma série, uma cor). Tocar numa coluna mostra o valor.
+  if (!pares.some(p => p[1] > 0)) return '<div class="empty small">Sem dados no período</div>';
+  const max = Math.max(...pares.map(p => p[1]), 1);
+  const iMax = pares.findIndex(p => p[1] === max);
+  return `<div class="cols" id="${id}">${pares.map(([k, v], i) => `<button type="button" class="col" data-v="${esc(k)}: ${brl(v)}" title="${esc(k)}: ${brl(v)}">
+      <span class="cv">${i === iMax || i === pares.length - 1 ? money(v).replace(/,\d\d$/, '') : ''}</span><i style="height:${Math.max(v > 0 ? 3 : 0, v / max * 100).toFixed(1)}%"></i><span class="cl">${esc(k)}</span></button>`).join('')}</div>
+    <div class="small muted cap" data-cap="${id}">Toque numa coluna para ver o valor.</div>`;
+}
+function barrasRel(linhas, vazio) {
+  // linhas: [rótulo, valor, texto à direita, negativo?]
+  if (!linhas.length) return `<div class="empty small">${vazio || 'Sem dados no período'}</div>`;
+  const max = Math.max(...linhas.map(l => Math.abs(l[1])), 1);
+  return linhas.map(([k, v, txt, neg]) => `<div class="hb" title="${esc(k)}: ${esc(txt)}"><div class="hbt"><span>${esc(k)}</span><b class="num ${neg ? 'neg' : ''}">${esc(txt)}</b></div><div class="bar"><i class="${neg ? 'neg' : ''}" style="width:${(Math.abs(v) / max * 100).toFixed(1)}%"></i></div></div>`).join('');
+}
+function vRelatorios() {
+  const ini = (() => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - (perRel - 1)); return d.toISOString().slice(0, 7) + '-01'; })();
+  const noPer = d => d && d >= ini;
+  // compras por mês
+  const meses = {}; for (let i = perRel - 1; i >= 0; i--) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); meses[d.toISOString().slice(0, 7)] = 0; }
+  const compras = state.compras.filter(c => noPer(c.data));
+  compras.forEach(c => { const k = (c.data || '').slice(0, 7); if (k in meses) meses[k] += c.total || 0; });
+  // eventos realizados
+  const evs = state.eventos.filter(e => e.status === 'realizado' && noPer(e.data)).sort((a, b) => (a.data || '').localeCompare(b.data || ''));
+  const fat = evs.reduce((s, e) => s + (Number(e.preco) || 0), 0);
+  const lucro = evs.reduce((s, e) => s + lucroEvento(e), 0);
+  const custos = fat - lucro;
+  // o que mais sai nos eventos (gasto rápido + baixas)
+  const uso = {};
+  const somaUso = (pid, nome, qtd, custo) => { const k = pid || nome; if (!uso[k]) uso[k] = { nome: prod(pid)?.nome || nome, un: prod(pid)?.unidade || '', qtd: 0, custo: 0 }; uso[k].qtd += qtd; uso[k].custo += custo; };
+  state.gastos.filter(g => g.produtoId && noPer(g.data)).forEach(g => somaUso(g.produtoId, g.nome, g.qtd || 0, custoConsumo(g)));
+  state.eventos.filter(e => e.baixado && noPer(e.data)).forEach(e => (e.itens || []).forEach(i => somaUso(i.produtoId, i.nome, i.qtd, i.qtd * (i.custoUnit || 0))));
+  const top = Object.values(uso).sort((a, b) => b.custo - a.custo).slice(0, 8);
+  // onde compra
+  const loc = {}; compras.forEach(c => { const k = c.local || 'Sem local'; loc[k] = (loc[k] || 0) + (c.total || 0); });
+  const cat = { bebida: 0, componente: 0 };
+  compras.forEach(c => c.itens.forEach(i => { cat[prod(i.produtoId)?.categoria || 'componente'] += i.qtd * i.valorUnit; }));
+  const totCompras = compras.reduce((s, c) => s + (c.total || 0), 0);
+  const nomeP = { 3: 'últimos 3 meses', 6: 'últimos 6 meses', 12: 'últimos 12 meses' }[perRel];
+
+  app.innerHTML = `<h2>📊 Relatórios</h2>
+    <p class="muted small" style="margin-top:-6px">Como estão indo as compras, os eventos e o estoque.</p>
+    <div class="chips">${[[3, '3 meses'], [6, '6 meses'], [12, '12 meses']].map(([k, l]) => `<button class="chip ${perRel === k ? 'on' : ''}" data-pr="${k}">${l}</button>`).join('')}</div>
+    <div class="grid">
+      <div class="kpi"><div class="l">Faturado</div><div class="v">${brl(fat)}</div><div class="s">${evs.length} evento(s) realizado(s)</div></div>
+      <div class="kpi"><div class="l">Custos dos eventos</div><div class="v">${brl(custos)}</div><div class="s">itens + gastos + extras</div></div>
+      <div class="kpi"><div class="l">Lucro</div><div class="v ${lucro < 0 ? 'neg' : ''}">${brl(lucro)}</div><div class="s">${fat ? 'margem de ' + fmtN(lucro / fat * 100, 0) + '%' : '—'}</div></div>
+      <div class="kpi"><div class="l">Gasto em compras</div><div class="v">${brl(totCompras)}</div><div class="s">${compras.length} compra(s)</div></div>
+    </div>
+    <h3>Compras por mês</h3>
+    <div class="card">${colunas(Object.entries(meses).map(([k, v]) => [perRel > 6 ? fmtMes(k).slice(0, 3) : fmtMes(k), v]), 'cMes')}</div>
+    <h3>Lucro por evento · ${nomeP}</h3>
+    <div class="card">${barrasRel(evs.slice(-8).reverse().map(e => { const l = lucroEvento(e); return [(e.nome || 'Evento') + ' · ' + fmtD(e.data).slice(0, 5), l, (l < 0 ? '−' : '') + brl(Math.abs(l)) + (l < 0 ? ' (prejuízo)' : ''), l < 0]; }), 'Nenhum evento realizado no período. Marque o evento como "Realizado" para ele entrar aqui.')}</div>
+    <h3>O que mais sai nos eventos</h3>
+    <div class="card">${barrasRel(top.map(t => [t.nome, t.custo, fmtN(t.qtd, 1) + ' ' + t.un + ' · ' + brl(t.custo)]), 'Ainda não há itens usados em eventos (gasto rápido ou baixa no estoque).')}</div>
+    <h3>Onde mais compra</h3>
+    <div class="card">${barrasRel(Object.entries(loc).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => [k, v, brl(v)]))}</div>
+    <h3>Bebidas x componentes nas compras</h3>
+    <div class="card">${barrasRel([['Bebidas', cat.bebida, brl(cat.bebida)], ['Componentes', cat.componente, brl(cat.componente)]].filter(x => x[1] > 0))}</div>
+    <details class="card tabela"><summary>Ver em tabela</summary>
+      <table class="t"><tr><th>Mês</th><th>Compras R$</th></tr>${Object.entries(meses).map(([k, v]) => `<tr><td>${fmtMes(k)}</td><td>${money(v)}</td></tr>`).join('')}</table>
+      ${evs.length ? `<table class="t" style="margin-top:12px"><tr><th>Evento</th><th>Cobrado</th><th>Lucro</th></tr>${evs.map(e => `<tr><td>${esc(e.nome || 'Evento')}<div class="small muted">${fmtD(e.data)}</div></td><td>${money(e.preco)}</td><td class="${lucroEvento(e) < 0 ? 'neg' : ''}">${money(lucroEvento(e))}</td></tr>`).join('')}</table>` : ''}
+    </details>`;
+  $$('[data-pr]').forEach(b => b.onclick = () => { perRel = +b.dataset.pr; render(); });
+  $$('.cols .col').forEach(b => b.onclick = () => { const id = b.parentElement.id; $$('.col', b.parentElement).forEach(x => x.classList.toggle('sel', x === b)); const c = $(`[data-cap="${id}"]`); if (c) c.textContent = b.dataset.v; });
+  bindCommon();
 }
 
 // ---------------------------------------------------------------- ORÇAMENTO
@@ -1060,6 +1322,13 @@ let atualizacao = null, ultimoAviso = 0;
 async function checarAtualizacao(manual) {
   const repo = (window.ATUALIZACAO_REPO || '').trim();
   if (!repo || (!NO_APK && !manual)) return;
+  if (!manual) {
+    // economiza internet: consulta o GitHub no máximo a cada 6 horas e lembra o que achou
+    if (!atualizacao) { try { const g = JSON.parse(localStorage.getItem('gestao_upd') || 'null'); if (g && g.versao > VERSAO) atualizacao = g; } catch (e) { } }
+    let ult = 0; try { ult = +localStorage.getItem('gestao_ult_upd') || 0; } catch (e) { }
+    if (Date.now() - ult < 6 * 3600e3) { if (atualizacao && Date.now() - ultimoAviso > 4 * 3600e3) avisoAtualizacao(); return; }
+    try { localStorage.setItem('gestao_ult_upd', String(Date.now())); } catch (e) { }
+  }
   try {
     const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1068,6 +1337,7 @@ async function checarAtualizacao(manual) {
     const apk = (j.assets || []).find(a => /\.apk$/i.test(a.name || ''));
     if (apk && v > VERSAO) {
       atualizacao = { versao: v, url: apk.browser_download_url, notas: String(j.body || '').trim().slice(0, 600) };
+      try { localStorage.setItem('gestao_upd', JSON.stringify(atualizacao)); } catch (e) { }
       if (tab === 'inicio' || tab === 'config') emit();
       if (manual || Date.now() - ultimoAviso > 4 * 3600e3) avisoAtualizacao();
     } else if (manual) toast(NO_APK ? 'Você já está na versão mais nova ✔' : 'Versão mais nova do APK: v' + v);
@@ -1116,6 +1386,7 @@ function vConfig() {
   app.innerHTML = `<h2>Configurações</h2>
     ${bannerAtualizacao()}
     ${installBanner()}
+    <a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Veja como estão indo as compras e os eventos</div></div><span class="chev">›</span></a>
     <h3>Sobre o app</h3>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><b>${esc(window.APP_NOME || 'Gestão WMix')}</b><div class="small muted">${NO_APK ? 'Versão instalada: v' + (VERSAO || '?') : 'Versão web (navegador)'}</div></div>
       ${NO_APK || window.ATUALIZACAO_REPO ? '<button class="btn sec sm" id="procUpd">Procurar atualização</button>' : ''}</div></div>
@@ -1228,11 +1499,15 @@ render();
 if (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.url) {
   state.mode = 'cloud'; store = SupaStore; state.ready = false; updSync();
   app.innerHTML = '<div class="empty">Conectando…</div>';
-  SupaStore.init().catch(e => { app.innerHTML = `<div class="card"><b>Não foi possível conectar.</b><p class="small">${esc(e.message)}</p><p class="small muted">Verifique a internet e abra o app de novo.</p></div>`; });
+  SupaStore.init().catch(e => {
+    app.innerHTML = `<div class="auth"><div class="card"><h2>📶 Sem conexão</h2><p>Não foi possível abrir o app agora. Verifique a internet.</p><p class="small muted">Tentando de novo sozinho…</p>
+      <details class="tec"><summary>Contate o Bryan</summary><p class="small" style="margin:6px 0 0">Tire um print desta tela e mande para o Bryan.</p><code>${esc(tecnico(e))}</code></details></div></div>`;
+    setTimeout(() => location.reload(), 8000);
+  });
 } else LocalStore.init();
 
 setTimeout(() => checarAtualizacao(false), 2500);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checarAtualizacao(false); });
 
-window.__app = { state, calcOrcamento }; // usado nos testes
+window.__app = { state, calcOrcamento, SupaStore }; // usado nos testes
 })();
