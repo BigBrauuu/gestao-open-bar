@@ -35,9 +35,10 @@ function toast(msg) {
 }
 
 // ---------------------------------------------------------------- estado
-const COLS = ['produtos', 'compras', 'eventos', 'gastos', 'historico'];
+const COLS = ['produtos', 'compras', 'eventos', 'gastos', 'historico', 'drinks'];
+const OPCIONAIS = ['historico', 'drinks'];   // tabelas novas: se o banco ainda não tiver, o app segue funcionando
 const DEFAULT_CONFIG = { dosesPrimeiraHora: 2, dosesHoraSeguinte: 1, percBebem: 80, mlDose: 50, margem: 100, mix: [], componentes: [] };
-const state = { produtos: [], compras: [], eventos: [], gastos: [], historico: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine, syncErro: '', acesso: null };
+const state = { produtos: [], compras: [], eventos: [], gastos: [], historico: [], drinks: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine, syncErro: '', acesso: null };
 const prod = id => state.produtos.find(p => p.id === id);
 // Interface de computador (programa do Windows ou tela larga)
 const ehPC = () => document.body.classList.contains('pc');
@@ -117,10 +118,11 @@ function normaliza(c, o) {
   if (c !== 'config' && (!o || typeof o !== 'object' || !Object.keys(o).length)) return null;   // registro vazio (linhas antigas do banco): ignora
   if (c === 'compras') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], total: Number(o.total) || 0, data: typeof o.data === 'string' ? o.data : '' };
   if (c === 'eventos') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], data: typeof o.data === 'string' ? o.data : '' };
+  if (c === 'drinks') return o.nome ? { ...o, itens: Array.isArray(o.itens) ? o.itens : [], alcoolico: o.alcoolico !== false } : null;
   if (c === 'produtos') return o.nome ? { ...o, categoria: o.categoria === 'bebida' ? 'bebida' : 'componente', unidade: o.unidade || 'un' } : null;
   return o;
 }
-const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, historico: {}, config: {} });
+const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, historico: {}, drinks: {}, config: {} });
 const SupaStore = {
   sb: null, server: vazioSrv(), outbox: [], muted: false, flushing: false, started: false, chan: null, retryT: null, recT: null,
   K_OUT: 'gestao_open_bar_fila', K_CACHE: 'gestao_open_bar_cache',
@@ -301,7 +303,7 @@ const SupaStore = {
           const ids = new Set();
           for (let from = 0; ; from += 1000) {
             const { data, error } = await this.sb.from(t).select('id').range(from, from + 999);
-            if (error && t === 'historico') break;
+            if (error && OPCIONAIS.includes(t)) break;
             if (error) throw error;
             data.forEach(r => ids.add(r.id));
             if (data.length < 1000) break;
@@ -313,7 +315,7 @@ const SupaStore = {
           let q = this.sb.from(t).select('id,data,atualizado_em');
           if (desde) q = q.gte('atualizado_em', desde);
           const { data, error } = await q.range(from, from + 999);
-          if (error && t === 'historico' && /PGRST205|42P01|does not exist|schema cache/i.test((error.message || '') + ' ' + (error.code || ''))) break;   // banco sem histórico ainda
+          if (error && OPCIONAIS.includes(t) && /PGRST205|42P01|does not exist|schema cache/i.test((error.message || '') + ' ' + (error.code || ''))) break;   // banco sem histórico ainda
           if (error) throw error;
           data.forEach(r => { tab[r.id] = { ...(r.data || {}), id: r.id }; if ((r.atualizado_em || '') > maior) maior = r.atualizado_em; });
           if (data.length < 1000) break;
@@ -363,7 +365,7 @@ const SupaStore = {
         if (res.error) {
           // só descarta erros de dado inválido; o resto fica na fila e tenta de novo
           const code = String(res.error.code || '');
-          const descartar = /^2[23]/.test(code) || code === 'P0001' || (op.t === 'historico' && /PGRST205|42P01|tabela invalida|does not exist/i.test(code + ' ' + (res.error.message || '')));
+          const descartar = /^2[23]/.test(code) || code === 'P0001' || (OPCIONAIS.includes(op.t) && /PGRST205|42P01|tabela invalida|does not exist/i.test(code + ' ' + (res.error.message || '')));
           this.marcarRede(false, res.error);
           if (!descartar) { clearTimeout(this.retryT); if (!document.hidden) this.retryT = setTimeout(() => this.flush(), 8000); break; }
           toast('Um lançamento não pôde ser salvo: ' + traduz(res.error)); this.outbox.shift();
@@ -421,7 +423,7 @@ function salvarCompra(old, nova, semHistorico) {
     nova.itens.forEach(it => { if (prod(it.produtoId)) store.inc('produtos', it.produtoId, 'estoque', it.qtd); });
     Object.keys(cm).forEach(id => store.update('produtos', id, { custoMedio: r3(cm[id]), ultimoPreco: r3(ult[id]), ultimoLocal: nova.local || '' }));
     if (old) store.update('compras', old.id, nova); else store.add('compras', nova);
-    if (!semHistorico) registrar(old ? 'Editou compra' : 'Registrou compra', `${nova.local || 'Sem local'} · ${brl(nova.total)} · ${nova.itens.map(i => fmtN(i.qtd) + ' ' + i.nome).join(', ')}`);
+    if (!semHistorico) registrar(old ? 'Editou compra' : 'Registrou compra', `${nova.local || 'Sem local'} · ${brl(nova.total)}${descrevePag(nova) ? ' · ' + descrevePag(nova) : ''} · ${nova.itens.map(i => fmtN(i.qtd) + ' ' + i.nome).join(', ')}`);
   });
 }
 function excluirCompra(c) {
@@ -502,7 +504,7 @@ function openSheet(title, html, mount) {
   return sh;
 }
 let tab = 'inicio', pendingRender = false, backupChecado = false;
-const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config', 'relatorios', 'precos', 'historico', 'contagem'];
+const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config', 'relatorios', 'precos', 'historico', 'contagem', 'drinks'];
 function navTo(t) {
   if (!TABS.includes(t)) t = 'inicio';
   if (t === tab) { window.scrollTo(0, 0); return; }
@@ -561,7 +563,8 @@ function render() {
   if (state.mode === 'cloud' && state.ready && !state.user) return renderLogin();
   if (state.mode === 'cloud' && state.user && state.acesso && state.acesso !== 'ok') return renderAcesso();
   if (!state.ready) { app.innerHTML = '<div class="empty">Carregando…</div>'; return; }
-  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios, precos: vPrecos, historico: vHistorico, contagem: vContagem })[tab]();
+  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios, precos: vPrecos, historico: vHistorico, contagem: vContagem, drinks: vDrinks })[tab]();
+  if (state.ready) limparHistorico();
   if (!backupChecado && state.ready) { backupChecado = true; setTimeout(backupAuto, 4000); }
   ajustarNumeros();
   if (!novidadesChecadas && !stack.length) setTimeout(mostrarNovidades, 600);
@@ -732,11 +735,12 @@ function vInicio() {
   <div class="card">${barras(Object.entries(gLocal).sort((a, b) => b[1] - a[1]))}</div>`;
   const s6m = `<h3>Compras nos últimos 6 meses</h3>
   <div class="card">${barras(Object.entries(meses).map(([k, v]) => [fmtMes(k), v]).filter((x, i, a) => a.slice(0, i + 1).some(y => y[1] > 0)))}</div>`;
+  const sDrinks = `<a class="card linkrow" href="#drinks"><span>🍹</span><div><b>Drinks</b><div class="small muted">Receitas, cardápio dos eventos e os mais pedidos</div></div><span class="chev">›</span></a>`;
   const sRel = `<a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Lucro por evento, o que mais sai, onde mais compra</div></div><span class="chev">›</span></a>`;
   app.innerHTML = ehPC()
     // computador: painel em duas colunas
-    ? `${sTopo}${sPend}${sBemvindo}${sKpi}<div class="dash"><div>${sEstoque}${sGraf}${s6m}</div><div>${sProx}${sRel}</div></div>`
-    : `${sTopo}${sQuick}${sPend}${sBemvindo}${sKpi}${sEstoque}${sProx}${sGraf}${s6m}${sRel}`;
+    ? `${sTopo}${sPend}${sBemvindo}${sKpi}<div class="dash"><div>${sEstoque}${sGraf}${s6m}</div><div>${sProx}${sDrinks}${sRel}</div></div>`
+    : `${sTopo}${sQuick}${sPend}${sBemvindo}${sKpi}${sEstoque}${sProx}${sGraf}${s6m}${sDrinks}${sRel}`;
   $$('[data-per]').forEach(b => b.onclick = () => { periodo = b.dataset.per; render(); });
   const pl = $('[data-pend]'); if (pl) pl.addEventListener('click', () => { filtroEv = 'pend'; }, true);
   bindCommon();
@@ -960,29 +964,38 @@ function itemsEditor(box, itens, mode, onChange) {
 // ---------------------------------------------------------------- COMPRAS
 let buscaCompra = '';
 function vCompras() {
-  app.innerHTML = `<h2>Compras</h2>${ehPC() ? `<div class="acoes"><button class="btn sec sm" data-pc="importarCompras">📥 Importar planilha</button><button class="btn sec sm" data-pc="excelCompras">⬇️ Excel</button><a class="btn sec sm" href="#precos">💲 Comparar preços</a></div>` : ''}${state.compras.length ? `<input class="search" id="busca" placeholder="Buscar por local ou item…" value="${esc(buscaCompra)}">` : ''}<div id="lista"></div>
+  app.innerHTML = `<h2>Compras</h2>${ehPC() ? `<div class="acoes"><button class="btn sec sm" data-pc="importarCompras">📥 Importar planilha</button><button class="btn sec sm" data-pc="excelCompras">⬇️ Excel</button><a class="btn sec sm" href="#precos">💲 Comparar preços</a></div>` : ''}${state.compras.length ? `<input class="search" id="busca" placeholder="Buscar por local, item ou cartão…" value="${esc(buscaCompra)}">` : ''}<div id="lista"></div>
     <button class="fab" data-act="novaCompra">＋ Compra</button>`;
   const desenha = () => {
     const b = buscaCompra.toLowerCase();
-    const C = state.compras.filter(c => !b || (c.local || '').toLowerCase().includes(b) || c.itens.some(i => (i.nome || '').toLowerCase().includes(b)))
+    const C = state.compras.filter(c => !b || (c.local || '').toLowerCase().includes(b) || descrevePag(c).toLowerCase().includes(b) || c.itens.some(i => (i.nome || '').toLowerCase().includes(b)))
       .sort((a, b) => (b.data || '').localeCompare(a.data || '') || (b.criadoEm || 0) - (a.criadoEm || 0));
     if (!C.length) { $('#lista').innerHTML = state.compras.length ? '<div class="empty">Nenhuma compra encontrada</div>' : `<div class="card empty"><div style="font-size:36px">🛒</div><b>Nenhuma compra ainda</b><p class="small">Toque em <b>＋ Compra</b> e anote o que comprou, onde e quanto pagou. Os itens entram no estoque sozinhos.</p></div>`; return; }
     const grupos = {}; C.forEach(c => (grupos[(c.data || '').slice(0, 7)] ||= []).push(c));
     if (ehPC()) {
-      $('#lista').innerHTML = `<div class="tbl"><table class="t big"><thead><tr><th>Data</th><th>Local</th><th>Itens</th><th>Lançado por</th><th>Total</th></tr></thead><tbody>${Object.entries(grupos).map(([m, cs]) =>
-        `<tr class="grp"><td colspan="4">${m ? fmtMes(m) : 'Sem data'}</td><td>${brl(cs.reduce((s, c) => s + (c.total || 0), 0))}</td></tr>` +
-        cs.map(c => `<tr class="click" data-c="${c.id}"><td data-v="${esc(c.data || '')}">${fmtD(c.data)}</td><td><b>${esc(c.local || 'Sem local')}</b></td><td class="wrap">${esc(c.itens.map(i => fmtN(i.qtd) + ' ' + i.nome).join(', '))}</td><td>${esc(c.por || '—')}</td><td data-v="${c.total || 0}"><b>${brl(c.total)}</b></td></tr>`).join('')).join('')}</tbody></table></div>`;
+      $('#lista').innerHTML = `<div class="tbl"><table class="t big"><thead><tr><th>Data</th><th>Local</th><th>Itens</th><th>Pagamento</th><th>Lançado por</th><th>Total</th></tr></thead><tbody>${Object.entries(grupos).map(([m, cs]) =>
+        `<tr class="grp"><td colspan="5">${m ? fmtMes(m) : 'Sem data'}</td><td>${brl(cs.reduce((s, c) => s + (c.total || 0), 0))}</td></tr>` +
+        cs.map(c => `<tr class="click" data-c="${c.id}"><td data-v="${esc(c.data || '')}">${fmtD(c.data)}</td><td><b>${esc(c.local || 'Sem local')}</b></td><td class="wrap">${esc(c.itens.map(i => fmtN(i.qtd) + ' ' + i.nome).join(', '))}</td><td>${esc(descrevePag(c) || '—')}</td><td>${esc(c.por || '—')}</td><td data-v="${c.total || 0}"><b>${brl(c.total)}</b></td></tr>`).join('')).join('')}</tbody></table></div>`;
       $$('[data-c]', app).forEach(r => r.onclick = () => formCompra(state.compras.find(c => c.id === r.dataset.c)));
       ativarOrdenacao(); bindCommon();
       return;
     }
     $('#lista').innerHTML = Object.entries(grupos).map(([m, cs]) => `<h3 style="display:flex;justify-content:space-between"><span>${m ? fmtMes(m) : 'Sem data'}</span><span class="num">${brl(cs.reduce((s, c) => s + (c.total || 0), 0))}</span></h3>
-      <div class="list">${cs.map(c => `<div class="row" data-c="${c.id}"><div class="main"><div class="t">${esc(c.local || 'Sem local')}</div><div class="d">${fmtD(c.data)} · ${esc(c.itens.map(i => i.nome).slice(0, 3).join(', '))}${c.itens.length > 3 ? '…' : ''}${c.por ? ' · por ' + esc(c.por) : ''}</div></div><div class="r"><b>${brl(c.total)}</b><div class="d">${c.itens.length} item(ns)</div></div></div>`).join('')}</div>`).join('');
+      <div class="list">${cs.map(c => `<div class="row" data-c="${c.id}"><div class="main"><div class="t">${esc(c.local || 'Sem local')}</div><div class="d">${fmtD(c.data)} · ${esc(c.itens.map(i => i.nome).slice(0, 3).join(', '))}${c.itens.length > 3 ? '…' : ''}${c.por ? ' · por ' + esc(c.por) : ''}</div>${descrevePag(c) ? `<div class="d">💳 ${esc(descrevePag(c))}</div>` : ''}</div><div class="r"><b>${brl(c.total)}</b><div class="d">${c.itens.length} item(ns)</div></div></div>`).join('')}</div>`).join('');
     $$('[data-c]', app).forEach(r => r.onclick = () => formCompra(state.compras.find(c => c.id === r.dataset.c)));
   };
   const bu = $('#busca'); if (bu) bu.oninput = e => { buscaCompra = e.target.value; desenha(); };
   desenha(); bindCommon();
 }
+// forma de pagamento da compra
+const FORMAS_PAG = [['dinheiro', '💵 Dinheiro'], ['pix', '⚡ Pix'], ['debito', '💳 Débito'], ['credito', '💳 Crédito'], ['outro', 'Outro']];
+function descrevePag(c) {
+  const p = c && c.pagamento; if (!p || !p.forma) return '';
+  const nome = { dinheiro: 'Dinheiro', pix: 'Pix', debito: 'Débito', credito: 'Crédito', outro: 'Outro' }[p.forma] || '';
+  const parc = p.forma === 'credito' ? ' ' + (p.parcelas > 1 ? p.parcelas + 'x' : 'à vista') : '';
+  return nome + parc + (p.cartao && (p.forma === 'credito' || p.forma === 'debito') ? ' · ' + p.cartao : '');
+}
+const cartoesUsados = () => [...new Map([...state.compras].sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0)).map(c => c.pagamento?.cartao).filter(Boolean).map(n => [n.toLowerCase(), n])).values()].slice(0, 8);
 function formCompra(c) {
   const novo = !c; c = c || { data: hoje(), local: '', itens: [] };
   const recentes = [...new Map([...state.compras].sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0)).filter(x => x.local).map(x => [x.local.toLowerCase(), x.local])).values()].slice(0, 6);
@@ -992,13 +1005,30 @@ function formCompra(c) {
       ${recentes.length ? `<div class="chips mini">${recentes.map(l => `<button type="button" class="chip" data-loc="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}
       <label class="f inline">Data da compra <input type="date" name="data" value="${esc(c.data)}" required></label>
       <h3>O que comprou</h3><div id="itens"></div>
-      <label class="f" style="margin-top:12px">Observação (opcional)<input name="obs" value="${esc(c.obs)}" placeholder="Ex.: pago no Pix"></label>
+      <h3>Como pagou</h3>
+      <div class="chips mini" id="pgForma">${FORMAS_PAG.map(([k, l]) => `<button type="button" class="chip ${c.pagamento?.forma === k ? 'on' : ''}" data-pg="${k}">${l}</button>`).join('')}</div>
+      <div id="pgCartao" ${['credito', 'debito'].includes(c.pagamento?.forma) ? '' : 'hidden'}>
+        <div class="two"><label class="f">Qual cartão?<input name="cartao" value="${esc(c.pagamento?.cartao || '')}" placeholder="Ex.: Cartão Bryan, Nubank do pai" autocomplete="off"></label>
+        <label class="f" id="pgParc" ${c.pagamento?.forma === 'credito' ? '' : 'hidden'}>Em quantas vezes?<select name="parcelas">${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${(c.pagamento?.parcelas || 1) === n ? 'selected' : ''}>${n === 1 ? 'À vista (1x)' : n + 'x'}</option>`).join('')}</select></label></div>
+        ${cartoesUsados().length ? `<div class="chips mini">${cartoesUsados().map(n => `<button type="button" class="chip" data-cart="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
+        <div class="small muted" id="pgValParc"></div>
+      </div>
+      <label class="f" style="margin-top:12px">Observação (opcional)<input name="obs" value="${esc(c.obs)}" placeholder="Ex.: nota fiscal na gaveta"></label>
       ${novo ? '' : '<button type="button" class="btn danger sm" id="del" style="margin-top:4px">Excluir compra</button>'}
       <div class="sfoot"><div><small class="muted">Total da compra</small><div id="tot" class="num"></div></div><button class="btn big">Salvar compra</button></div>
     </form>`, (el, sh) => {
     const f = $('#fc', el);
     $$('[data-loc]', el).forEach(b => b.onclick = () => { f.local.value = b.dataset.loc; $$('[data-loc]', el).forEach(x => x.classList.toggle('on', x === b)); });
-    const tot = () => $('#tot', el).textContent = brl(ed.read().reduce((s, i) => s + i.qtd * i.valorUnit, 0));
+    let forma = c.pagamento?.forma || '';
+    const valParc = () => { const t = ed ? ed.read().reduce((s, i) => s + i.qtd * i.valorUnit, 0) : 0; const n = +f.parcelas.value || 1; $('#pgValParc', el).textContent = forma === 'credito' && n > 1 && t ? `${n}x de ${brl(t / n)}` : ''; };
+    $$('[data-pg]', el).forEach(b => b.onclick = () => {
+      forma = forma === b.dataset.pg ? '' : b.dataset.pg;
+      $$('[data-pg]', el).forEach(x => x.classList.toggle('on', x.dataset.pg === forma));
+      $('#pgCartao', el).hidden = !['credito', 'debito'].includes(forma); $('#pgParc', el).hidden = forma !== 'credito'; valParc();
+    });
+    $$('[data-cart]', el).forEach(b => b.onclick = () => { f.cartao.value = b.dataset.cart; });
+    f.parcelas.onchange = valParc;
+    const tot = () => { $('#tot', el).textContent = brl(ed.read().reduce((s, i) => s + i.qtd * i.valorUnit, 0)); valParc(); };
     const ed = itemsEditor($('#itens', el), c.itens, 'compra', tot); tot();
     if (novo) setTimeout(() => (recentes.length ? $('.acin', el) : f.local).focus(), 80);
     f.onsubmit = e => {
@@ -1006,6 +1036,7 @@ function formCompra(c) {
       if (ed.semItem()) return toast('Toque no nome do item na lista (ou em "Cadastrar") para confirmar');
       const itens = ed.read(); if (!itens.length) return toast('Adicione pelo menos um item com quantidade');
       const nova = { data: f.data.value, local: f.local.value.trim(), itens, total: r2(itens.reduce((s, i) => s + i.qtd * i.valorUnit, 0)), obs: f.obs.value.trim(), criadoEm: c.criadoEm || Date.now(), por: c.por || nomeUsuario() };
+      nova.pagamento = forma ? { forma, cartao: ['credito', 'debito'].includes(forma) ? f.cartao.value.trim() : '', parcelas: forma === 'credito' ? (+f.parcelas.value || 1) : 1 } : null;
       salvarCompra(novo ? null : c, nova); sh.close(); toast('Compra salva ✔ Estoque atualizado');
     };
     if (!novo) $('#del', el).onclick = () => { if (confirm('Excluir esta compra? As quantidades saem do estoque.')) { excluirCompra(c); sh.close(); toast('Compra excluída'); } };
@@ -1185,6 +1216,9 @@ function formEvento(ev, preset) {
       <label class="f">Situação<select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${ev.status === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label></div>
       <div class="two"><label class="f">Valor cobrado (R$)<input name="preco" inputmode="decimal" value="${inNum(ev.preco)}"></label>
       <label class="f">Outros custos (R$)<input name="outrosCustos" inputmode="decimal" value="${inNum(ev.outrosCustos)}" placeholder="equipe, transporte…"></label></div>
+      <h3>🍹 Cardápio</h3>
+      <p class="small muted" style="margin:-4px 2px 8px">Escolha os drinks que vão ter. Em cada um, diga quantas doses <b>vai usar</b> e, depois do evento, quantas <b>usou</b>.</p>
+      <div id="cardapio"></div>
       ${novo ? '' : `<h3>Anotado durante o evento (gasto rápido)</h3><div id="gastos"></div>`}
       <h3>Bebidas e componentes do estoque</h3>
       <div id="itens"></div>
@@ -1216,6 +1250,13 @@ function formEvento(ev, preset) {
         ${tmp.preco ? `<div class="small muted">Margem sobre o valor cobrado: ${fmtN(l / tmp.preco * 100, 1)}%</div>` : '<div class="small muted">Informe o valor cobrado para ver o lucro.</div>'}`;
     };
     const ed = itemsEditor($('#itens', el), ev.itens || [], 'evento', res);
+    const card = cardapioEditor($('#cardapio', el), ev, () => num(f.convidados.value));
+    card.aoCalcular = () => {
+      const it = card.itensNecessarios(); if (!it.length) return toast('Escolha os drinks e as doses primeiro');
+      if (ed.read().length && !confirm('Trocar a lista de itens do estoque pelos itens calculados pelo cardápio?')) return;
+      ed.set(it); res(); toast('Itens calculados pelo cardápio. Ajuste se precisar');
+    };
+    f.convidados.addEventListener('change', () => card.redesenha());
     if ($('#evLista', el)) $('#evLista', el).onclick = () => {
       const falt = ed.read().map(i => { const p = prod(i.produtoId); return p ? { p, falta: Math.max(0, r3(i.qtd - (p.estoque || 0))) } : null; }).filter(x => x && x.falta > 0);
       imprimirListaCompras(falt, `Evento: ${f.nome.value || 'sem nome'}${f.data.value ? ' · ' + fmtD(f.data.value) : ''}${num(f.convidados.value) ? ' · ' + num(f.convidados.value) + ' convidados' : ''}.`);
@@ -1230,7 +1271,7 @@ function formEvento(ev, preset) {
       toast('Itens calculados — ajuste se precisar');
     };
     const coleta = () => {
-      const d = { nome: f.nome.value.trim(), cliente: f.cliente.value.trim(), data: f.data.value, local: f.local.value.trim(), convidados: num(f.convidados.value), horas: num(f.horas.value), status: f.status.value, preco: num(f.preco.value), outrosCustos: num(f.outrosCustos.value), itens: ed.read(), obs: f.obs.value.trim(), baixado: !!ev.baixado, criadoEm: ev.criadoEm || Date.now(), por: ev.por || nomeUsuario() };
+      const d = { nome: f.nome.value.trim(), cliente: f.cliente.value.trim(), data: f.data.value, local: f.local.value.trim(), convidados: num(f.convidados.value), horas: num(f.horas.value), status: f.status.value, preco: num(f.preco.value), outrosCustos: num(f.outrosCustos.value), itens: ed.read(), cardapio: card.read(), obs: f.obs.value.trim(), baixado: !!ev.baixado, criadoEm: ev.criadoEm || Date.now(), por: ev.por || nomeUsuario() };
       d.pendente = pend ? !(d.convidados > 0 && d.preco > 0 && d.nome && !/^Evento de \d\d\/\d\d$/.test(d.nome)) : false;
       return d;
     };
@@ -1325,6 +1366,14 @@ function vRelatorios() {
     <div class="card">${barrasRel(Object.entries(loc).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => [k, v, brl(v)]))}</div>
     </div>
     <div class="rbox">
+    <h3>🍹 Drinks mais pedidos</h3>
+    <div class="card">${(() => { const st = statsDrinks(); const L = state.drinks.filter(d => st[d.id]).sort((a, b) => st[b.id].doses - st[a.id].doses).slice(0, 6); return L.length ? barrasRel(L.map(d => [d.nome, st[d.id].doses, fmtN(st[d.id].doses) + ' doses · ' + st[d.id].eventos + ' evento(s)'])) + '<a class="small" href="#drinks" data-dtop="1">Ver médias de cada drink ›</a>' : '<div class="small muted">Ainda não há drinks marcados como usados nos eventos.</div>'; })()}</div>
+    </div>
+    <div class="rbox">
+    <h3>💳 Como foram pagas as compras</h3>
+    <div class="card">${(() => { const g = {}; compras.forEach(c => { const k = descrevePag({ pagamento: c.pagamento && { ...c.pagamento, parcelas: 1 } }).replace(' à vista', '') || 'Não informado'; g[k] = (g[k] || 0) + (c.total || 0); }); return barrasRel(Object.entries(g).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => [k, v, brl(v)])); })()}</div>
+    </div>
+    <div class="rbox">
     <h3>Bebidas x componentes nas compras</h3>
     <div class="card">${barrasRel([['Bebidas', cat.bebida, brl(cat.bebida)], ['Componentes', cat.componente, brl(cat.componente)]].filter(x => x[1] > 0))}</div>
     </div>
@@ -1334,6 +1383,7 @@ function vRelatorios() {
       ${evs.length ? `<table class="t" style="margin-top:12px"><tr><th>Evento</th><th>Cobrado</th><th>Lucro</th></tr>${evs.map(e => `<tr><td>${esc(e.nome || 'Evento')}<div class="small muted">${fmtD(e.data)}</div></td><td>${money(e.preco)}</td><td class="${lucroEvento(e) < 0 ? 'neg' : ''}">${money(lucroEvento(e))}</td></tr>`).join('')}</table>` : ''}
     </details>`;
   $$('[data-pr]').forEach(b => b.onclick = () => { perRel = +b.dataset.pr; render(); });
+  $$('[data-dtop]').forEach(a => a.onclick = () => { abaDrink = 'top'; });
   $$('.cols .col').forEach(b => b.onclick = () => { const id = b.parentElement.id; $$('.col', b.parentElement).forEach(x => x.classList.toggle('sel', x === b)); const c = $(`[data-cap="${id}"]`); if (c) c.textContent = b.dataset.v; });
   bindCommon();
 }
@@ -1533,6 +1583,7 @@ function vConfig() {
     ${bannerAtualizacao()}
     ${installBanner()}
     <a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Veja como estão indo as compras e os eventos</div></div><span class="chev">›</span></a>
+    <a class="card linkrow" href="#historico"><span>🕘</span><div><b>Histórico de alterações</b><div class="small muted">Quem mudou o quê nos últimos 7 dias</div></div><span class="chev">›</span></a>
     <h3>Sobre o app</h3>
     <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><b>${esc(window.APP_NOME || 'Gestão WMix')}</b><div class="small muted">${INSTALADO ? 'Versão instalada: v' + (VERSAO || '?') + (NO_PC ? ' · Windows' : ' · Android') : 'Versão web (navegador)'}</div></div>
       ${INSTALADO || window.ATUALIZACAO_REPO ? '<button class="btn sec sm" id="procUpd">Procurar atualização</button>' : ''}</div></div>
@@ -1787,6 +1838,14 @@ async function lerPlanilha(arquivo) {
 // =====================================================================
 
 // ---------------------------------------------------------------- histórico de alterações
+// guarda só os últimos 7 dias de histórico (o resto é apagado sozinho)
+let histLimpo = false;
+function limparHistorico() {
+  if (histLimpo || !state.ready) return; histLimpo = true;
+  const lim = Date.now() - 7 * 864e5;
+  const velhos = state.historico.filter(h => (h.quando || 0) < lim);
+  if (velhos.length) setTimeout(() => store.batch(() => velhos.forEach(h => store.remove('historico', h.id))), 1500);
+}
 function registrar(acao, detalhe) {
   try { store.add('historico', { quando: Date.now(), data: hoje(), quem: nomeUsuario() || 'Este aparelho', acao, detalhe: String(detalhe || '').slice(0, 400) }); } catch (e) { }
 }
@@ -1797,7 +1856,7 @@ function vHistorico() {
   const pessoas = [...new Set(H.map(h => h.quem).filter(Boolean))].sort();
   const L = filtroHist ? H.filter(h => h.quem === filtroHist) : H;
   app.innerHTML = `<h2>🕘 Histórico de alterações</h2>
-    <p class="muted small" style="margin-top:-8px">Quem mudou o quê e quando. Mostra as últimas 500 alterações.</p>
+    <p class="muted small" style="margin-top:-8px">Quem mudou o quê e quando. Ficam só as alterações dos últimos 7 dias: as mais antigas são apagadas sozinhas toda semana.</p>
     <div class="chips"><button class="chip ${!filtroHist ? 'on' : ''}" data-hp="">Todos</button>${pessoas.map(p => `<button class="chip ${filtroHist === p ? 'on' : ''}" data-hp="${esc(p)}">${esc(p)}</button>`).join('')}</div>
     ${L.length ? `<div class="tbl"><table class="t big ord hist"><thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>Detalhe</th></tr></thead><tbody>${L.slice(0, 500).map(h => `<tr><td data-v="${h.quando || 0}">${fmtHora(h.quando)}</td><td><b>${esc(h.quem || '—')}</b></td><td>${esc(h.acao || '')}</td><td class="wrap">${esc(h.detalhe || '')}</td></tr>`).join('')}</tbody></table></div>`
       : '<div class="card empty">Nenhuma alteração registrada ainda.<br><span class="small">A partir de agora, compras, eventos, estoque e contagens ficam registrados aqui.</span></div>'}`;
@@ -1830,13 +1889,14 @@ function ativarOrdenacao() {
 // ---------------------------------------------------------------- busca geral (Ctrl+K)
 function abrirBusca() {
   if (stack.some(s => s.busca)) return;
-  const sh = openSheet('🔍 Buscar', `<input class="search big" id="qBusca" placeholder="Item, compra, local, evento, cliente…" autocomplete="off"><div id="rBusca" class="busca"></div>
+  const sh = openSheet('🔍 Buscar', `<input class="search big" id="qBusca" placeholder="Item, drink, compra, local, evento, cliente…" autocomplete="off"><div id="rBusca" class="busca"></div>
     <p class="small muted">Dica: aperte <b>Ctrl+K</b> em qualquer tela para buscar. <b>↑ ↓</b> escolhem e <b>Enter</b> abre.</p>`, (el, s2) => {
     const q = $('#qBusca', el), out = $('#rBusca', el); let sel = 0, itens = [];
     const mostrar = () => {
       const t = q.value.trim().toLowerCase(); itens = [];
       if (t.length >= 1) {
         state.produtos.filter(p => p.nome.toLowerCase().includes(t)).slice(0, 6).forEach(p => itens.push({ ic: '📦', tit: p.nome, sub: `Estoque: ${fmtN(p.estoque)} ${p.unidade}`, abrir: () => formProduto(p) }));
+        state.drinks.filter(d => d.nome.toLowerCase().includes(t)).slice(0, 4).forEach(d => itens.push({ ic: '🍹', tit: d.nome, sub: (d.alcoolico ? 'Com álcool' : 'Sem álcool') + ' · ' + brl(custoDose(d)) + ' por dose', abrir: () => formDrink(d) }));
         state.eventos.filter(e => ((e.nome || '') + ' ' + (e.cliente || '') + ' ' + (e.local || '')).toLowerCase().includes(t)).slice(0, 6).forEach(e => itens.push({ ic: '🎉', tit: e.nome || 'Evento', sub: `${fmtD(e.data)}${e.cliente ? ' · ' + e.cliente : ''}`, abrir: () => formEvento(e) }));
         state.compras.filter(c => ((c.local || '') + ' ' + c.itens.map(i => i.nome).join(' ')).toLowerCase().includes(t)).sort((a, b) => (b.data || '').localeCompare(a.data || '')).slice(0, 6).forEach(c => itens.push({ ic: '🛒', tit: `${c.local || 'Compra'} · ${brl(c.total)}`, sub: `${fmtD(c.data)} · ${c.itens.map(i => i.nome).slice(0, 3).join(', ')}`, abrir: () => formCompra(c) }));
       }
@@ -2043,8 +2103,8 @@ function exportarExcel(qual) {
   }
   if (qual === 'tudo' || qual === 'compras') {
     const L = []; let t = 0;
-    [...state.compras].sort((a, b) => (a.data || '').localeCompare(b.data || '')).forEach(c => c.itens.forEach(i => { const sub = r2(i.qtd * i.valorUnit); t += sub; L.push([c.data, c.local || '', i.nome, prod(i.produtoId)?.categoria === 'bebida' ? 'Bebida' : 'Componente', r3(i.qtd), prod(i.produtoId)?.unidade || '', r2(i.valorUnit), sub, c.por || '']); }));
-    abas.push({ nome: 'Compras', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Local', largura: 22 }, { titulo: 'Item', largura: 30 }, { titulo: 'Tipo', largura: 13 }, { titulo: 'Quantidade', tipo: 'numero', largura: 12 }, { titulo: 'Unidade', largura: 10 }, { titulo: 'Preço unitário', tipo: 'dinheiro', largura: 15 }, { titulo: 'Subtotal', tipo: 'dinheiro', largura: 14 }, { titulo: 'Lançado por', largura: 16 }], linhas: L, total: ['', '', 'TOTAL', '', '', '', '', r2(t), ''] });
+    [...state.compras].sort((a, b) => (a.data || '').localeCompare(b.data || '')).forEach(c => c.itens.forEach(i => { const sub = r2(i.qtd * i.valorUnit); t += sub; L.push([c.data, c.local || '', i.nome, prod(i.produtoId)?.categoria === 'bebida' ? 'Bebida' : 'Componente', r3(i.qtd), prod(i.produtoId)?.unidade || '', r2(i.valorUnit), sub, descrevePag(c), c.por || '']); }));
+    abas.push({ nome: 'Compras', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Local', largura: 22 }, { titulo: 'Item', largura: 30 }, { titulo: 'Tipo', largura: 13 }, { titulo: 'Quantidade', tipo: 'numero', largura: 12 }, { titulo: 'Unidade', largura: 10 }, { titulo: 'Preço unitário', tipo: 'dinheiro', largura: 15 }, { titulo: 'Subtotal', tipo: 'dinheiro', largura: 14 }, { titulo: 'Pagamento', largura: 24 }, { titulo: 'Lançado por', largura: 16 }], linhas: L, total: ['', '', 'TOTAL', '', '', '', '', r2(t), '', ''] });
   }
   if (qual === 'tudo' || qual === 'eventos') {
     const E = [...state.eventos].sort((a, b) => (a.data || '').localeCompare(b.data || ''));
@@ -2144,7 +2204,7 @@ function imprimirListaCompras(faltando, titulo) {
 async function backupAgora(manual) {
   const D = window.WMIX_DESKTOP; if (!D || !D.backup) return;
   try {
-    const dados = JSON.stringify({ versao: 2, app: 'Gestão WMix', criadoEm: new Date().toISOString(), produtos: state.produtos, compras: state.compras, eventos: state.eventos, gastos: state.gastos, config: state.config });
+    const dados = JSON.stringify({ versao: 2, app: 'Gestão WMix', criadoEm: new Date().toISOString(), produtos: state.produtos, compras: state.compras, eventos: state.eventos, gastos: state.gastos, drinks: state.drinks, config: state.config });
     const r = await D.backup(dados);
     try { localStorage.setItem('gestao_ult_backup', String(Date.now())); } catch (e) { }
     if (manual) toast('Backup salvo ✔ (' + r.arquivo + ')');
@@ -2157,6 +2217,184 @@ function backupAuto() {
   if (Date.now() - ult < 7 * 864e5) return;   // uma vez por semana
   if (!state.ready || (!state.produtos.length && !state.compras.length)) return;
   backupAgora(false);
+}
+
+
+// =====================================================================
+// DRINKS: receitas, cardápio dos eventos e os mais pedidos
+// =====================================================================
+const drinkPor = id => state.drinks.find(d => d.id === id);
+// custo de 1 dose do drink, pelo custo atual de cada item
+const custoDose = d => (d?.itens || []).reduce((s, i) => s + (Number(i.qtd) || 0) * (prod(i.produtoId)?.custoMedio || 0), 0);
+const descreveReceita = d => (d.itens || []).map(i => `${fmtN(i.qtdInformada ?? i.qtd)} ${i.unidadeInformada || prod(i.produtoId)?.unidade || ''} de ${prod(i.produtoId)?.nome || i.nome}`).join(', ');
+const tagDrink = d => d.alcoolico ? '<span class="tag beb">🍸 Com álcool</span>' : '<span class="tag comp">🧃 Sem álcool</span>';
+
+// números de cada drink nos eventos anteriores (só conta o que foi marcado como "usado")
+function statsDrinks(exceto) {
+  const st = {};
+  state.eventos.forEach(e => {
+    if (e.id === exceto) return;
+    (e.cardapio || []).forEach(c => {
+      const u = Number(c.usado) || 0; if (!(u > 0)) return;
+      const x = (st[c.drinkId] ||= { eventos: 0, doses: 0, conv: 0, eventosComConv: 0 });
+      x.eventos++; x.doses += u;
+      if (e.convidados > 0) { x.conv += e.convidados; x.eventosComConv++; }
+    });
+  });
+  Object.values(st).forEach(x => { x.mediaEvento = x.doses / x.eventos; x.porConvidado = x.conv ? x.doses / x.conv : 0; });
+  return st;
+}
+// doses estimadas para um evento novo: o que ele previu; se não previu, a média (por convidado, se der)
+function dosesEstimadas(c, convidados, st) {
+  if (Number(c.previsto) > 0) return { doses: Number(c.previsto), fonte: 'previsto' };
+  const x = st[c.drinkId]; if (!x) return { doses: 0, fonte: 'sem' };
+  if (convidados > 0 && x.porConvidado > 0) return { doses: Math.round(x.porConvidado * convidados), fonte: 'media' };
+  return { doses: Math.round(x.mediaEvento), fonte: 'media' };
+}
+
+let filtroDrink = 'todos', abaDrink = 'receitas';
+const filtraDrinks = (L, f) => f === 'alcool' ? L.filter(d => d.alcoolico) : f === 'sem' ? L.filter(d => !d.alcoolico) : L;
+function vDrinks() {
+  const D = filtraDrinks([...state.drinks].sort(byNome), filtroDrink);
+  const st = statsDrinks();
+  const nA = state.drinks.filter(d => d.alcoolico).length, nS = state.drinks.length - nA;
+  const filtros = `<div class="chips">${[['todos', `Todos (${state.drinks.length})`], ['alcool', `🍸 Com álcool (${nA})`], ['sem', `🧃 Sem álcool (${nS})`]].map(([k, l]) => `<button class="chip ${filtroDrink === k ? 'on' : ''}" data-fd="${k}">${l}</button>`).join('')}</div>`;
+  let corpo;
+  if (abaDrink === 'receitas') {
+    corpo = !state.drinks.length
+      ? `<div class="card empty"><div style="font-size:36px">🍹</div><b>Nenhum drink ainda</b><p class="small">Toque em <b>＋ Drink</b>, dê um nome e escolha os itens do estoque que vão nele, com a quantidade de uma dose. Depois é só escolher os drinks no cardápio do evento.</p></div>`
+      : !D.length ? '<div class="empty">Nenhum drink neste filtro</div>'
+      : `<div class="dgrid">${D.map(d => { const x = st[d.id]; return `<button class="card drink" data-dk="${d.id}"><div class="dh"><b>${esc(d.nome)}</b>${tagDrink(d)}</div>
+          <div class="small muted">${esc(descreveReceita(d)) || 'Sem itens'}</div>
+          <div class="dn"><span>Custo por dose <b>${brl(custoDose(d))}</b></span>${x ? `<span>Saiu em <b>${x.eventos}</b> evento(s)</span>` : '<span class="muted">Ainda não usado em evento</span>'}</div></button>`; }).join('')}</div>`;
+  } else {
+    const L = filtraDrinks(state.drinks, filtroDrink).filter(d => st[d.id]).sort((a, b) => st[b.id].doses - st[a.id].doses);
+    corpo = L.length ? `
+      <div class="card">${barrasRel(L.slice(0, 10).map(d => [d.nome, st[d.id].doses, fmtN(st[d.id].doses) + ' doses em ' + st[d.id].eventos + ' evento(s)']))}</div>
+      <h3>Média por evento</h3>
+      <div class="tbl"><table class="t ${ehPC() ? 'big' : ''}"><thead><tr><th>Drink</th><th>Eventos</th><th>Doses por evento</th><th>Doses por convidado</th><th>Gasto médio por evento</th></tr></thead><tbody>
+        ${L.map(d => { const x = st[d.id]; return `<tr><td><b>${esc(d.nome)}</b></td><td data-v="${x.eventos}">${x.eventos}</td><td data-v="${x.mediaEvento}">${fmtN(x.mediaEvento, 1)}</td><td data-v="${x.porConvidado}">${x.porConvidado ? fmtN(x.porConvidado, 2) : '—'}</td><td data-v="${x.mediaEvento * custoDose(d)}"><b>${brl(x.mediaEvento * custoDose(d))}</b></td></tr>`; }).join('')}
+      </tbody></table></div>
+      <p class="small muted">Conta só as doses marcadas como <b>usadas</b> no cardápio de cada evento. O gasto usa o custo atual dos itens.</p>`
+      : '<div class="card empty">Ainda não há drinks usados em eventos.<br><span class="small">No evento, abra o <b>Cardápio</b> e preencha quantas doses de cada drink foram <b>usadas</b>.</span></div>';
+  }
+  app.innerHTML = `<h2>🍹 Drinks</h2>
+    <div class="seg sm" style="max-width:420px"><button type="button" class="${abaDrink === 'receitas' ? 'on' : ''}" data-ad="receitas">Receitas</button><button type="button" class="${abaDrink === 'top' ? 'on' : ''}" data-ad="top">📊 Mais pedidos</button></div>
+    ${filtros}${corpo}
+    <button class="fab" data-dnovo="1">＋ Drink</button>`;
+  $$('[data-fd]').forEach(b => b.onclick = () => { filtroDrink = b.dataset.fd; render(); });
+  $$('[data-ad]').forEach(b => b.onclick = () => { abaDrink = b.dataset.ad; render(); });
+  $$('[data-dk]').forEach(b => b.onclick = () => formDrink(drinkPor(b.dataset.dk)));
+  $('[data-dnovo]').onclick = () => formDrink(null);
+  ativarOrdenacao(); bindCommon();
+}
+
+// criar / editar drink: nome, com ou sem álcool, itens de uma dose
+function formDrink(d, onSaved) {
+  const novo = !d; d = d || { nome: '', alcoolico: true, itens: [] };
+  const opcoesProd = sel => `<option value="">Escolha o item…</option>` + ['bebida', 'componente'].map(cat => `<optgroup label="${cat === 'bebida' ? 'Bebidas' : 'Componentes'}">${state.produtos.filter(p => p.categoria === cat).sort(byNome).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</optgroup>`).join('');
+  const linha = i => {
+    const p = prod(i.produtoId), un = unidadesDe(p);
+    const uSel = un.find(u => u.nome === i.unidadeInformada) || un.find(u => u.id === 'ml') || un[un.length - 1];
+    return `<div class="ing"><select data-k="p">${opcoesProd(i.produtoId)}</select><input data-k="q" inputmode="decimal" placeholder="Qtd" value="${inNum(i.qtdInformada ?? i.qtd ?? '')}">
+      <select data-k="u">${un.map(u => `<option value="${u.id}" ${uSel && u.id === uSel.id ? 'selected' : ''}>${esc(u.nome)}</option>`).join('') || '<option value="base">—</option>'}</select><button type="button" class="rm" data-rm="1" aria-label="Tirar">✕</button></div>`;
+  };
+  openSheet(novo ? 'Novo drink' : 'Editar drink', `
+    <form id="fd">
+      <label class="f">Nome do drink<input name="nome" required value="${esc(d.nome)}" placeholder="Ex.: Caipirinha de limão, Gin tônica, Soda italiana"></label>
+      <div class="f">Tipo<div class="seg sm" id="dTipo"><button type="button" class="${d.alcoolico ? 'on' : ''}" data-al="1">🍸 Com álcool</button><button type="button" class="${!d.alcoolico ? 'on' : ''}" data-al="0">🧃 Sem álcool</button></div></div>
+      <h3>O que vai em 1 dose</h3>
+      ${state.produtos.length ? '' : '<div class="note">Primeiro cadastre os itens no Estoque (ou toque em "Cadastrar item novo").</div>'}
+      <div id="ings">${(d.itens.length ? d.itens : [{}]).map(linha).join('')}</div>
+      <div class="btns" style="margin-top:6px"><button type="button" class="btn sec sm" id="addIng">＋ Adicionar item</button><button type="button" class="btn sec sm" id="novoProd">＋ Cadastrar item novo</button></div>
+      <label class="f" style="margin-top:12px">Como preparar (opcional)<textarea name="obs" rows="2" placeholder="Ex.: macerar o limão com açúcar, completar com gelo">${esc(d.obs || '')}</textarea></label>
+      ${novo ? '' : '<button type="button" class="btn danger sm" id="delD">Excluir drink</button>'}
+      <div class="sfoot"><div><small class="muted">Custo por dose</small><div id="cDose" class="num"></div></div><button class="btn big">Salvar drink</button></div>
+    </form>`, (el, sh) => {
+    const f = $('#fd', el); let alc = d.alcoolico !== false;
+    $$('[data-al]', el).forEach(b => b.onclick = () => { alc = b.dataset.al === '1'; $$('[data-al]', el).forEach(x => x.classList.toggle('on', x === b)); });
+    const ler = () => $$('.ing', el).map(r => {
+      const p = prod($('[data-k=p]', r).value); const q = num($('[data-k=q]', r).value); if (!p || !(q > 0)) return null;
+      const u = unidadesDe(p).find(x => x.id === $('[data-k=u]', r).value) || { id: 'base', nome: p.unidade, fator: 1 };
+      return { produtoId: p.id, nome: p.nome, qtd: r3(q * u.fator), qtdInformada: q, unidadeInformada: u.nome };
+    }).filter(Boolean);
+    const custo = () => $('#cDose', el).textContent = brl(custoDose({ itens: ler() }));
+    const liga = r => {
+      $('[data-k=p]', r).onchange = () => { const p = prod($('[data-k=p]', r).value); const un = unidadesDe(p); const pref = un.find(u => u.id === 'ml') || un[un.length - 1];
+        $('[data-k=u]', r).innerHTML = un.map(u => `<option value="${u.id}" ${pref && u.id === pref.id ? 'selected' : ''}>${esc(u.nome)}</option>`).join(''); custo(); };
+      $('[data-k=q]', r).oninput = custo; $('[data-k=u]', r).onchange = custo;
+      $('[data-rm]', r).onclick = () => { r.remove(); if (!$('.ing', el)) addLinha({}); custo(); };
+    };
+    const addLinha = i => { $('#ings', el).insertAdjacentHTML('beforeend', linha(i)); const r = $$('.ing', el).pop(); liga(r); return r; };
+    $$('.ing', el).forEach(liga); custo();
+    $('#addIng', el).onclick = () => $('[data-k=p]', addLinha({})).focus();
+    $('#novoProd', el).onclick = () => formProduto(null, id => { const vazia = $$('.ing', el).find(r => !$('[data-k=p]', r).value) || addLinha({}); $$('.ing [data-k=p]', el).forEach(s2 => { const v = s2.value; s2.innerHTML = opcoesProd(v); }); $('[data-k=p]', vazia).value = id; $('[data-k=p]', vazia).onchange(); });
+    f.onsubmit = e => {
+      e.preventDefault();
+      const itens = ler(); if (!f.nome.value.trim()) return toast('Dê um nome ao drink');
+      if (!itens.length) return toast('Escolha pelo menos um item com quantidade');
+      const nd = { nome: f.nome.value.trim(), alcoolico: alc, itens, obs: f.obs.value.trim(), criadoEm: d.criadoEm || Date.now(), por: d.por || nomeUsuario() };
+      let id;
+      store.batch(() => { if (novo) id = store.add('drinks', nd); else { id = d.id; store.update('drinks', d.id, nd); } registrar(novo ? 'Criou drink' : 'Editou drink', `${nd.nome} · ${descreveReceita(nd)}`); });
+      sh.close(); toast('Drink salvo ✔'); if (onSaved) onSaved(id);
+    };
+    if (!novo) $('#delD', el).onclick = () => { if (confirm('Excluir o drink "' + d.nome + '"? Os eventos que já usaram continuam com o nome dele.')) { store.batch(() => { store.remove('drinks', d.id); registrar('Excluiu drink', d.nome); }); sh.close(); toast('Drink excluído'); } };
+  });
+}
+
+// cardápio dentro do formulário do evento
+function cardapioEditor(box, ev, getConv, onChange) {
+  let lista = (ev.cardapio || []).map(c => ({ ...c }));
+  let filtro = 'todos';
+  const st = statsDrinks(ev.id);
+  const desenha = () => {
+    const sel = new Set(lista.map(c => c.drinkId));
+    const opc = filtraDrinks([...state.drinks].sort(byNome), filtro);
+    const conv = getConv();
+    let total = 0, temMedia = false;
+    const linhas = lista.map((c, k) => {
+      const d = drinkPor(c.drinkId), est = dosesEstimadas(c, conv, st), cd = custoDose(d);
+      total += est.doses * cd; if (est.fonte === 'media') temMedia = true;
+      const x = st[c.drinkId];
+      return `<div class="cdp"><div class="cn"><b>${esc(d?.nome || c.nome || 'Drink')}</b>${d ? tagDrink(d) : ''}
+          <div class="small muted">${d ? brl(cd) + ' por dose' : 'drink excluído'}${x ? ` · média: ${fmtN(x.mediaEvento, 0)} doses/evento` : ''}</div></div>
+        <label>Vai usar<input data-c="${k}" data-k="previsto" inputmode="numeric" placeholder="${est.fonte === 'media' ? '≈' + est.doses : 'doses'}" value="${inNum(c.previsto || '')}"></label>
+        <label>Usou<input data-c="${k}" data-k="usado" inputmode="numeric" placeholder="doses" value="${inNum(c.usado || '')}"></label>
+        <button type="button" class="rm" data-crm="${k}" aria-label="Tirar">✕</button></div>`;
+    }).join('');
+    box.innerHTML = `
+      ${state.drinks.length ? `<div class="chips mini">${[['todos', 'Todos'], ['alcool', '🍸 Com álcool'], ['sem', '🧃 Sem álcool']].map(([k, l]) => `<button type="button" class="chip ${filtro === k ? 'on' : ''}" data-cf="${k}">${l}</button>`).join('')}</div>
+        <div class="chips mini">${opc.map(d => `<button type="button" class="chip ${sel.has(d.id) ? 'on' : ''}" data-cd="${d.id}">${sel.has(d.id) ? '✓ ' : '＋ '}${esc(d.nome)}</button>`).join('') || '<span class="small muted">Nenhum drink neste filtro</span>'}</div>`
+        : '<div class="note">Você ainda não criou drinks. Crie em <b>Drinks</b> e eles aparecem aqui para montar o cardápio.</div>'}
+      <button type="button" class="btn sec sm" id="cNovo" style="margin:4px 0 8px">＋ Criar drink novo</button>
+      ${lista.length ? `<div class="cdl">${linhas}</div>
+        <div class="card est"><div style="display:flex;justify-content:space-between;gap:10px"><span>Gasto estimado com o cardápio</span><b class="num">${brl(total)}</b></div>
+          <div class="small muted">⚠️ É só uma média${temMedia ? ' dos eventos anteriores' : ''}. Serve de referência e não deve ser usada como valor exato. ${temMedia ? 'Onde você não preencheu "Vai usar", o app usou a média por convidado dos outros eventos.' : 'Preencha "Vai usar" em cada drink para a conta ficar melhor.'}</div></div>
+        <button type="button" class="btn sec sm" id="cItens">🧮 Calcular os itens do estoque pelo cardápio</button>` : ''}`;
+    $$('[data-cf]', box).forEach(b => b.onclick = () => { filtro = b.dataset.cf; desenha(); });
+    $$('[data-cd]', box).forEach(b => b.onclick = () => {
+      const id = b.dataset.cd;
+      if (sel.has(id)) lista = lista.filter(c => c.drinkId !== id); else lista.push({ drinkId: id, nome: drinkPor(id)?.nome, previsto: '', usado: '' });
+      desenha(); onChange && onChange();
+    });
+    $$('[data-crm]', box).forEach(b => b.onclick = () => { lista.splice(+b.dataset.crm, 1); desenha(); onChange && onChange(); });
+    $$('input[data-c]', box).forEach(i => { i.onchange = () => { lista[+i.dataset.c][i.dataset.k] = num(i.value) || ''; desenha(); onChange && onChange(); }; });
+    $('#cNovo', box).onclick = () => formDrink(null, id => { lista.push({ drinkId: id, nome: drinkPor(id)?.nome, previsto: '', usado: '' }); desenha(); });
+    const ci = $('#cItens', box); if (ci) ci.onclick = () => api.aoCalcular && api.aoCalcular();
+  };
+  // itens do estoque que o cardápio gasta: usa o "usou" quando preenchido; senão "vai usar"; senão a média
+  const itensNecessarios = () => {
+    const conv = getConv(), tot = {};
+    lista.forEach(c => {
+      const d = drinkPor(c.drinkId); if (!d) return;
+      const doses = Number(c.usado) > 0 ? Number(c.usado) : dosesEstimadas(c, conv, st).doses;
+      d.itens.forEach(i => { const p = prod(i.produtoId); if (!p) return; (tot[p.id] ||= { p, qtd: 0 }).qtd += doses * (Number(i.qtd) || 0); });
+    });
+    return Object.values(tot).map(t => ({ produtoId: t.p.id, nome: t.p.nome, qtd: r3(t.qtd), custoUnit: t.p.custoMedio || 0 })).filter(t => t.qtd > 0);
+  };
+  const api = { read: () => lista.filter(c => c.drinkId).map(c => ({ drinkId: c.drinkId, nome: drinkPor(c.drinkId)?.nome || c.nome || '', previsto: Number(c.previsto) || 0, usado: Number(c.usado) || 0 })), redesenha: desenha, itensNecessarios, aoCalcular: null };
+  desenha();
+  return api;
 }
 
 // Modo computador: programa do Windows sempre; no navegador, quando a tela é larga
@@ -2193,8 +2431,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K') && ehPC() && !document.body.classList.contains('auth-mode')) { e.preventDefault(); abrirBusca(); return; }
-  if (e.altKey && /^[1-8]$/.test(e.key) && !stack.length && !document.body.classList.contains('auth-mode')) {
-    e.preventDefault(); navTo(['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'relatorios', 'precos', 'historico'][+e.key - 1]);
+  if (e.altKey && /^[1-9]$/.test(e.key) && !stack.length && !document.body.classList.contains('auth-mode')) {
+    e.preventDefault(); navTo(['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'relatorios', 'precos', 'historico', 'drinks'][+e.key - 1]);
   }
 });
 
