@@ -23,6 +23,8 @@ create table if not exists public.compras (id text primary key, data jsonb not n
 create table if not exists public.eventos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.gastos (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.historico (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.drinks (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
+create table if not exists public.cotacoes (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 create table if not exists public.config (id text primary key, data jsonb not null default '{}'::jsonb, atualizado_em timestamptz not null default now());
 
 -- Corrige tabelas que ja existiam com estrutura diferente (acrescenta colunas que faltam)
@@ -31,9 +33,18 @@ declare
 t text;
 tipo text;
 begin
-foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'historico', 'config'] loop
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'historico', 'drinks', 'cotacoes', 'config'] loop
 -- cria a tabela se ainda nao existir
 execute format('create table if not exists public.%I (id text primary key, data jsonb not null default ''{}''::jsonb, atualizado_em timestamptz not null default now())', t);
+-- coluna data ou atualizado_em com tipo errado (ex.: criada como date): guarda a antiga com outro nome
+select data_type into tipo from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'data';
+if tipo is not null and tipo <> 'jsonb' then
+execute format('alter table public.%I rename column data to %I', t, 'data_antiga_' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISS'));
+end if;
+select data_type into tipo from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'atualizado_em';
+if tipo is not null and tipo <> 'timestamp with time zone' then
+execute format('alter table public.%I rename column atualizado_em to %I', t, 'atualizado_em_antigo_' || to_char(clock_timestamp(), 'YYYYMMDDHH24MISS'));
+end if;
 -- colunas que o app precisa
 execute format('alter table public.%I add column if not exists data jsonb not null default ''{}''::jsonb', t);
 execute format('alter table public.%I add column if not exists atualizado_em timestamptz not null default now()', t);
@@ -97,6 +108,8 @@ alter table public.compras enable row level security;
 alter table public.eventos enable row level security;
 alter table public.gastos enable row level security;
 alter table public.historico enable row level security;
+alter table public.drinks enable row level security;
+alter table public.cotacoes enable row level security;
 alter table public.config enable row level security;
 
 drop policy if exists equipe on public.produtos;
@@ -104,12 +117,16 @@ drop policy if exists equipe on public.compras;
 drop policy if exists equipe on public.eventos;
 drop policy if exists equipe on public.gastos;
 drop policy if exists equipe on public.historico;
+drop policy if exists equipe on public.drinks;
+drop policy if exists equipe on public.cotacoes;
 drop policy if exists equipe on public.config;
 create policy equipe on public.produtos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.compras for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.eventos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.gastos for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.historico for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.drinks for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
+create policy equipe on public.cotacoes for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 create policy equipe on public.config for all to authenticated using (public.sou_membro()) with check (public.sou_membro());
 
 -- Permissoes das tabelas para quem fez login
@@ -119,15 +136,17 @@ grant select, insert, update, delete on public.compras to authenticated;
 grant select, insert, update, delete on public.eventos to authenticated;
 grant select, insert, update, delete on public.gastos to authenticated;
 grant select, insert, update, delete on public.historico to authenticated;
+grant select, insert, update, delete on public.drinks to authenticated;
+grant select, insert, update, delete on public.cotacoes to authenticated;
 grant select, insert, update, delete on public.config to authenticated;
-revoke all on public.produtos, public.compras, public.eventos, public.gastos, public.historico, public.config from anon;
+revoke all on public.produtos, public.compras, public.eventos, public.gastos, public.historico, public.drinks, public.cotacoes, public.config from anon;
 
 -- Grava ou atualiza so os campos enviados
 create or replace function public.mesclar(p_tabela text, p_id text, p_patch jsonb)
 returns jsonb language plpgsql security invoker set search_path = public as $$
 declare r jsonb;
 begin
-if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'historico', 'config') then
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'historico', 'drinks', 'cotacoes', 'config') then
 raise exception 'tabela invalida: %', p_tabela;
 end if;
 execute format('insert into %I as t (id, data) values ($1, $2) on conflict (id) do update set data = t.data || excluded.data, atualizado_em = now() returning data', p_tabela)
@@ -140,7 +159,7 @@ create or replace function public.ajustar_campo(p_tabela text, p_id text, p_camp
 returns jsonb language plpgsql security invoker set search_path = public as $$
 declare r jsonb;
 begin
-if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'historico') then
+if p_tabela not in ('produtos', 'compras', 'eventos', 'gastos', 'historico', 'drinks', 'cotacoes') then
 raise exception 'tabela invalida: %', p_tabela;
 end if;
 if p_campo !~ '^[A-Za-z_]+$' then
@@ -160,7 +179,7 @@ grant execute on function public.ajustar_campo(text, text, text, numeric) to aut
 do $$
 declare t text;
 begin
-foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'historico', 'config'] loop
+foreach t in array array['produtos', 'compras', 'eventos', 'gastos', 'historico', 'drinks', 'cotacoes', 'config'] loop
 if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
 execute format('alter publication supabase_realtime add table public.%I', t);
 end if;

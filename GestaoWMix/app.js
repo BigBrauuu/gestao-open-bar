@@ -35,10 +35,10 @@ function toast(msg) {
 }
 
 // ---------------------------------------------------------------- estado
-const COLS = ['produtos', 'compras', 'eventos', 'gastos', 'historico', 'drinks'];
-const OPCIONAIS = ['historico', 'drinks'];   // tabelas novas: se o banco ainda não tiver, o app segue funcionando
+const COLS = ['produtos', 'compras', 'eventos', 'gastos', 'historico', 'drinks', 'cotacoes'];
+const OPCIONAIS = ['historico', 'drinks', 'cotacoes'];   // tabelas novas: se o banco ainda não tiver, o app segue funcionando
 const DEFAULT_CONFIG = { dosesPrimeiraHora: 2, dosesHoraSeguinte: 1, percBebem: 80, mlDose: 50, margem: 100, mix: [], componentes: [] };
-const state = { produtos: [], compras: [], eventos: [], gastos: [], historico: [], drinks: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine, syncErro: '', acesso: null };
+const state = { produtos: [], compras: [], eventos: [], gastos: [], historico: [], drinks: [], cotacoes: [], config: { ...DEFAULT_CONFIG }, user: null, mode: 'local', ready: false, pending: false, offline: !navigator.onLine, syncErro: '', acesso: null };
 const prod = id => state.produtos.find(p => p.id === id);
 // Interface de computador (programa do Windows ou tela larga)
 const ehPC = () => document.body.classList.contains('pc');
@@ -118,11 +118,12 @@ function normaliza(c, o) {
   if (c !== 'config' && (!o || typeof o !== 'object' || !Object.keys(o).length)) return null;   // registro vazio (linhas antigas do banco): ignora
   if (c === 'compras') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], total: Number(o.total) || 0, data: typeof o.data === 'string' ? o.data : '' };
   if (c === 'eventos') return { ...o, itens: Array.isArray(o.itens) ? o.itens : [], data: typeof o.data === 'string' ? o.data : '' };
+  if (c === 'cotacoes') return o.produtoId && Number(o.valorUnit) > 0 ? { ...o, valorUnit: Number(o.valorUnit) } : null;
   if (c === 'drinks') return o.nome ? { ...o, itens: Array.isArray(o.itens) ? o.itens : [], alcoolico: o.alcoolico !== false } : null;
   if (c === 'produtos') return o.nome ? { ...o, categoria: o.categoria === 'bebida' ? 'bebida' : 'componente', unidade: o.unidade || 'un' } : null;
   return o;
 }
-const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, historico: {}, drinks: {}, config: {} });
+const vazioSrv = () => ({ produtos: {}, compras: {}, eventos: {}, gastos: {}, historico: {}, drinks: {}, cotacoes: {}, config: {} });
 const SupaStore = {
   sb: null, server: vazioSrv(), outbox: [], muted: false, flushing: false, started: false, chan: null, retryT: null, recT: null,
   K_OUT: 'gestao_open_bar_fila', K_CACHE: 'gestao_open_bar_cache',
@@ -504,7 +505,7 @@ function openSheet(title, html, mount) {
   return sh;
 }
 let tab = 'inicio', pendingRender = false, backupChecado = false;
-const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config', 'relatorios', 'precos', 'historico', 'contagem', 'drinks'];
+const TABS = ['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'config', 'relatorios', 'precos', 'historico', 'contagem', 'drinks', 'mercados'];
 function navTo(t) {
   if (!TABS.includes(t)) t = 'inicio';
   if (t === tab) { window.scrollTo(0, 0); return; }
@@ -563,7 +564,7 @@ function render() {
   if (state.mode === 'cloud' && state.ready && !state.user) return renderLogin();
   if (state.mode === 'cloud' && state.user && state.acesso && state.acesso !== 'ok') return renderAcesso();
   if (!state.ready) { app.innerHTML = '<div class="empty">Carregando…</div>'; return; }
-  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios, precos: vPrecos, historico: vHistorico, contagem: vContagem, drinks: vDrinks })[tab]();
+  ({ inicio: vInicio, estoque: vEstoque, compras: vCompras, eventos: vEventos, orcamento: vOrcamento, config: vConfig, relatorios: vRelatorios, precos: vPrecos, historico: vHistorico, contagem: vContagem, drinks: vDrinks, mercados: vMercados })[tab]();
   if (state.ready) limparHistorico();
   if (!backupChecado && state.ready) { backupChecado = true; setTimeout(backupAuto, 4000); }
   ajustarNumeros();
@@ -735,12 +736,13 @@ function vInicio() {
   <div class="card">${barras(Object.entries(gLocal).sort((a, b) => b[1] - a[1]))}</div>`;
   const s6m = `<h3>Compras nos últimos 6 meses</h3>
   <div class="card">${barras(Object.entries(meses).map(([k, v]) => [fmtMes(k), v]).filter((x, i, a) => a.slice(0, i + 1).some(y => y[1] > 0)))}</div>`;
+  const sPrecos = `<a class="card linkrow" href="#mercados"><span>🏪</span><div><b>Mercados e preços</b><div class="small muted">Anote preços nas lojas sem comprar e veja onde está mais barato</div></div><span class="chev">›</span></a>`;
   const sDrinks = `<a class="card linkrow" href="#drinks"><span>🍹</span><div><b>Drinks</b><div class="small muted">Receitas, cardápio dos eventos e os mais pedidos</div></div><span class="chev">›</span></a>`;
   const sRel = `<a class="card linkrow" href="#relatorios"><span>📊</span><div><b>Relatórios e gráficos</b><div class="small muted">Lucro por evento, o que mais sai, onde mais compra</div></div><span class="chev">›</span></a>`;
   app.innerHTML = ehPC()
     // computador: painel em duas colunas
-    ? `${sTopo}${sPend}${sBemvindo}${sKpi}<div class="dash"><div>${sEstoque}${sGraf}${s6m}</div><div>${sProx}${sDrinks}${sRel}</div></div>`
-    : `${sTopo}${sQuick}${sPend}${sBemvindo}${sKpi}${sEstoque}${sProx}${sGraf}${s6m}${sDrinks}${sRel}`;
+    ? `${sTopo}${sPend}${sBemvindo}${sKpi}<div class="dash"><div>${sEstoque}${sGraf}${s6m}</div><div>${sProx}${sPrecos}${sDrinks}${sRel}</div></div>`
+    : `${sTopo}${sQuick}${sPend}${sBemvindo}${sKpi}${sEstoque}${sProx}${sGraf}${s6m}${sPrecos}${sDrinks}${sRel}`;
   $$('[data-per]').forEach(b => b.onclick = () => { periodo = b.dataset.per; render(); });
   const pl = $('[data-pend]'); if (pl) pl.addEventListener('click', () => { filtroEv = 'pend'; }, true);
   bindCommon();
@@ -964,7 +966,7 @@ function itemsEditor(box, itens, mode, onChange) {
 // ---------------------------------------------------------------- COMPRAS
 let buscaCompra = '';
 function vCompras() {
-  app.innerHTML = `<h2>Compras</h2>${ehPC() ? `<div class="acoes"><button class="btn sec sm" data-pc="importarCompras">📥 Importar planilha</button><button class="btn sec sm" data-pc="excelCompras">⬇️ Excel</button><a class="btn sec sm" href="#precos">💲 Comparar preços</a></div>` : ''}${state.compras.length ? `<input class="search" id="busca" placeholder="Buscar por local, item ou cartão…" value="${esc(buscaCompra)}">` : ''}<div id="lista"></div>
+  app.innerHTML = `<h2>Compras</h2>${ehPC() ? `<div class="acoes"><button class="btn sec sm" data-pc="importarCompras">📥 Importar planilha</button><button class="btn sec sm" data-pc="excelCompras">⬇️ Excel</button><button class="btn sec sm" data-pc="anotarPreco">💲 Anotar preço sem comprar</button><a class="btn sec sm" href="#mercados">🏪 Mercados</a></div>` : `<div class="acoes"><button class="btn sec sm" data-pc="anotarPreco">💲 Anotar preço sem comprar</button><a class="btn sec sm" href="#mercados">🏪 Mercados</a></div>`}${state.compras.length ? `<input class="search" id="busca" placeholder="Buscar por local, item ou cartão…" value="${esc(buscaCompra)}">` : ''}<div id="lista"></div>
     <button class="fab" data-act="novaCompra">＋ Compra</button>`;
   const desenha = () => {
     const b = buscaCompra.toLowerCase();
@@ -1676,7 +1678,7 @@ const regraHtml = P => r => `<div class="rg items"><div class="it"><select data-
 
 // ---------------------------------------------------------------- ações comuns
 function bindCommon() {
-  $$('[data-pc]', app).forEach(b => b.onclick = () => ({ importarEstoque: () => abrirImportar('estoque'), importarCompras: () => abrirImportar('compras'), excelEstoque: () => exportarExcel('estoque'), excelCompras: () => exportarExcel('compras'), excelEventos: () => exportarExcel('eventos'), excelTudo: () => exportarExcel('tudo'), backupAgora: () => backupAgora(true), abrirBackup: () => window.WMIX_DESKTOP?.abrirPastaBackup?.(), zoomMais: () => window.WMIX_DESKTOP?.zoom?.(1), zoomMenos: () => window.WMIX_DESKTOP?.zoom?.(-1), zoom100: () => window.WMIX_DESKTOP?.zoom?.(0), telaCheia: () => window.WMIX_DESKTOP?.telaCheia?.() })[b.dataset.pc]?.());
+  $$('[data-pc]', app).forEach(b => b.onclick = () => ({ importarEstoque: () => abrirImportar('estoque'), importarCompras: () => abrirImportar('compras'), excelEstoque: () => exportarExcel('estoque'), excelCompras: () => exportarExcel('compras'), excelEventos: () => exportarExcel('eventos'), excelTudo: () => exportarExcel('tudo'), anotarPreco: () => formCotacao(null), backupAgora: () => backupAgora(true), abrirBackup: () => window.WMIX_DESKTOP?.abrirPastaBackup?.(), zoomMais: () => window.WMIX_DESKTOP?.zoom?.(1), zoomMenos: () => window.WMIX_DESKTOP?.zoom?.(-1), zoom100: () => window.WMIX_DESKTOP?.zoom?.(0), telaCheia: () => window.WMIX_DESKTOP?.telaCheia?.() })[b.dataset.pc]?.());
   $$('[data-act]', app).forEach(b => b.onclick = e => {
     e.preventDefault();
     const a = b.dataset.act;
@@ -1917,35 +1919,180 @@ function abrirBusca() {
   sh.busca = true;
 }
 
-// ---------------------------------------------------------------- comparar preços entre locais
-function vPrecos() {
-  const dados = {};   // produtoId -> local -> {menor, ultimo, data}
-  state.compras.forEach(c => c.itens.forEach(i => {
-    if (!(i.valorUnit > 0)) return;
-    const loc = c.local || 'Sem local';
-    const d = (dados[i.produtoId] ||= { nome: prod(i.produtoId)?.nome || i.nome, un: prod(i.produtoId)?.unidade || '', locais: {} });
-    const x = d.locais[loc];
-    if (!x) d.locais[loc] = { menor: i.valorUnit, ultimo: i.valorUnit, data: c.data };
-    else { x.menor = Math.min(x.menor, i.valorUnit); if ((c.data || '') >= (x.data || '')) { x.ultimo = i.valorUnit; x.data = c.data; } }
-  }));
-  const freqLoc = {}; Object.values(dados).forEach(d => Object.keys(d.locais).forEach(l => freqLoc[l] = (freqLoc[l] || 0) + 1));
-  const locais = Object.keys(freqLoc).sort((a, b) => freqLoc[b] - freqLoc[a]).slice(0, 6);
-  const itens = Object.values(dados).filter(d => Object.keys(d.locais).length).sort(byNome);
-  let economia = 0;
-  const linhas = itens.map(d => {
-    const vals = locais.map(l => d.locais[l]?.ultimo).filter(v => v > 0);
-    const min = Math.min(...vals), max = Math.max(...vals);
-    const melhor = locais.find(l => d.locais[l]?.ultimo === min);
-    if (vals.length > 1) economia += max - min;
-    return `<tr><td><b>${esc(d.nome)}</b><div class="small muted">por ${esc(d.un)}</div></td>${locais.map(l => { const x = d.locais[l]; return x ? `<td data-v="${x.ultimo}" class="${vals.length > 1 && x.ultimo === min ? 'barato' : ''}">${brl(x.ultimo)}<div class="small muted">${fmtD(x.data)}</div></td>` : '<td data-v="999999999" class="muted">—</td>'; }).join('')}
-      <td data-v="${melhor || ''}">${vals.length > 1 ? `<b class="pos">${esc(melhor)}</b><div class="small muted">economia de ${brl(max - min)}</div>` : `<span class="muted">${esc(melhor || '')}</span>`}</td></tr>`;
+// ---------------------------------------------------------------- preços: das compras + anotados sem comprar
+// junta todos os preços conhecidos de cada item: o que foi pago nas compras e o que foi só anotado
+function precosConhecidos() {
+  const L = [];
+  state.compras.forEach(c => c.itens.forEach(i => { if (i.valorUnit > 0 && i.produtoId) L.push({ produtoId: i.produtoId, local: (c.local || 'Sem local').trim(), valor: i.valorUnit, data: c.data || '', ord: c.criadoEm || 0, fonte: 'compra', compraId: c.id }); }));
+  state.cotacoes.forEach(q => { if (q.valorUnit > 0 && q.produtoId) L.push({ produtoId: q.produtoId, local: (q.local || 'Sem local').trim(), valor: q.valorUnit, data: q.data || '', ord: q.criadoEm || 0, fonte: 'anotado', id: q.id }); });
+  return L;
+}
+// item -> local -> preço mais recente
+function tabelaPrecos() {
+  const T = {}, nomesLoc = {};
+  precosConhecidos().forEach(p => {
+    const k = p.local.toLowerCase(); nomesLoc[k] ||= p.local;
+    const d = (T[p.produtoId] ||= {}); const x = d[k];
+    if (!x || p.data > x.data || (p.data === x.data && p.ord >= x.ord)) d[k] = p;
   });
-  app.innerHTML = `<h2>💲 Comparar preços</h2>
-    <p class="muted small" style="margin-top:-8px">Último preço pago em cada local, por unidade. O mais barato fica em verde.</p>
-    ${itens.length ? `<div class="tbl"><table class="t big ord"><thead><tr><th>Item</th>${locais.map(l => `<th>${esc(l)}</th>`).join('')}<th>Mais barato em</th></tr></thead><tbody>${linhas.join('')}</tbody></table></div>
-      ${economia > 0 ? `<p class="small muted">Dica: a coluna "Mais barato em" mostra quanto você economiza por unidade comprando no lugar certo.</p>` : ''}`
-      : '<div class="card empty">Ainda não há compras com preço registrado.<br><span class="small">Registre compras em lugares diferentes para comparar.</span></div>'}`;
+  return { T, nomesLoc };
+}
+function melhorLocal(pid) {
+  const { T, nomesLoc } = tabelaPrecos(); let melhor = null;
+  Object.entries(T[pid] || {}).forEach(([k, p]) => { if (!melhor || p.valor < melhor.v) melhor = { local: nomesLoc[k], v: p.valor }; });
+  return melhor;
+}
+const locaisConhecidos = () => [...new Map([...state.compras.map(c => [c.local, c.criadoEm]), ...state.cotacoes.map(q => [q.local, q.criadoEm])].filter(x => x[0]).sort((a, b) => (b[1] || 0) - (a[1] || 0)).map(([l]) => [l.trim().toLowerCase(), l.trim()])).values()];
+
+// ---------------------------------------------------------------- aba Mercados: todos os preços, com busca e a ordem que ele escolher
+const ORDENS_MERC = [['mercado', '🏪 Mercado'], ['barato', '⬇️ Menor preço'], ['caro', '⬆️ Maior preço'], ['item', '🔤 Item'], ['recente', '🕒 Mais recente']];
+let buscaMerc = '', mercSel = '', soRecente = true;
+let ordemMerc = (() => { try { return localStorage.getItem('gestao_ordem_mercados') || 'mercado'; } catch (e) { return 'mercado'; } })();
+function vMercados() {
+  const todos = precosConhecidos();
+  const nomesLoc = {}; todos.forEach(p => nomesLoc[p.local.toLowerCase()] ||= p.local);
+  const porLoc = {}; todos.forEach(p => { const k = p.local.toLowerCase(); const x = (porLoc[k] ||= { itens: new Set(), ult: '' }); x.itens.add(p.produtoId); if (p.data > x.ult) x.ult = p.data; });
+  const mercados = Object.keys(porLoc).sort((a, b) => nomesLoc[a].localeCompare(nomesLoc[b], 'pt-BR'));
+  let L = todos;
+  if (soRecente) { const m = {}; L.forEach(p => { const k = p.produtoId + '|' + p.local.toLowerCase(); const x = m[k]; if (!x || p.data > x.data || (p.data === x.data && p.ord >= x.ord)) m[k] = p; }); L = Object.values(m); }
+  if (mercSel) L = L.filter(p => p.local.toLowerCase() === mercSel);
+  const b = normaliz(buscaMerc);
+  if (b) L = L.filter(p => normaliz(prod(p.produtoId)?.nome || '').includes(b) || normaliz(p.local).includes(b));
+  L = L.filter(p => prod(p.produtoId));
+  const nomeP = p => prod(p.produtoId).nome;
+  const cmp = {
+    mercado: (a, c) => a.local.localeCompare(c.local, 'pt-BR') || nomeP(a).localeCompare(nomeP(c), 'pt-BR'),
+    barato: (a, c) => a.valor - c.valor, caro: (a, c) => c.valor - a.valor,
+    item: (a, c) => nomeP(a).localeCompare(nomeP(c), 'pt-BR') || a.valor - c.valor,
+    recente: (a, c) => (c.data || '').localeCompare(a.data || '') || (c.ord || 0) - (a.ord || 0)
+  }[ordemMerc] || (() => 0);
+  L = [...L].sort(cmp);
+  // o mais barato de cada item (entre os que aparecem) fica em verde
+  const minItem = {}; L.forEach(p => { if (!(p.produtoId in minItem) || p.valor < minItem[p.produtoId]) minItem[p.produtoId] = p.valor; });
+  const qtdItem = {}; L.forEach(p => qtdItem[p.produtoId] = (qtdItem[p.produtoId] || 0) + 1);
+  const barato = p => qtdItem[p.produtoId] > 1 && p.valor === minItem[p.produtoId];
+  const tag = p => p.fonte === 'anotado' ? '<span class="tag anot">anotado</span>' : '<span class="tag pago">pago</span>';
+  const grupo = p => ordemMerc === 'mercado' ? p.local : ordemMerc === 'item' ? nomeP(p) : null;
+  let html = '', g0 = null;
+  if (!todos.length) html = `<div class="card empty"><div style="font-size:34px">🏪</div><b>Nenhum preço ainda</b><p class="small">Toque em <b>＋ Anotar preço</b> quando estiver num mercado ou loja. Os preços das compras também aparecem aqui sozinhos.</p></div>`;
+  else if (!L.length) html = '<div class="empty">Nada encontrado com essa busca</div>';
+  else if (ehPC()) {
+    html = `<div class="tbl"><table class="t big"><thead><tr><th>Mercado</th><th>Item</th><th>Preço</th><th>Data</th><th>Origem</th></tr></thead><tbody>${L.map(p => {
+      const g = grupo(p); let sep = '';
+      if (g !== null && g !== g0) { g0 = g; sep = `<tr class="grp"><td colspan="5">${esc(g)}</td></tr>`; }
+      return sep + `<tr class="click ${barato(p) ? 'barato-l' : ''}" data-pp="${p.fonte}|${p.id || p.compraId}"><td>${esc(p.local)}</td><td><b>${esc(nomeP(p))}</b></td><td data-v="${p.valor}" class="${barato(p) ? 'pos' : ''}"><b>${brl(p.valor)}</b> <span class="small muted">/ ${esc(prod(p.produtoId).unidade)}</span>${barato(p) ? ' ✅' : ''}</td><td data-v="${esc(p.data)}">${fmtD(p.data)}</td><td>${tag(p)}</td></tr>`;
+    }).join('')}</tbody></table></div>`;
+  } else {
+    html = `<div class="list">${L.map(p => {
+      const g = grupo(p); let sep = '';
+      if (g !== null && g !== g0) { g0 = g; sep = `<div class="sep">${esc(g)}</div>`; }
+      const tit = ordemMerc === 'mercado' ? nomeP(p) : ordemMerc === 'item' ? p.local : nomeP(p);
+      const sub = ordemMerc === 'mercado' || ordemMerc === 'item' ? '' : esc(p.local) + ' · ';
+      return sep + `<div class="row ${barato(p) ? 'barato-l' : ''}" data-pp="${p.fonte}|${p.id || p.compraId}"><div class="ic">${barato(p) ? '✅' : p.fonte === 'anotado' ? '💲' : '🛒'}</div><div class="m"><div class="t">${esc(tit)}</div><div class="d">${sub}${fmtD(p.data)} ${tag(p)}</div></div><div class="r"><b>${brl(p.valor)}</b><div class="d">por ${esc(prod(p.produtoId).unidade)}</div></div></div>`;
+    }).join('')}</div>`;
+  }
+  app.innerHTML = `<h2>🏪 Mercados</h2>
+    <p class="muted small" style="margin-top:-8px">Todos os preços que você anotou ou pagou, por mercado. O mais barato de cada item fica com ✅.</p>
+    ${todos.length ? `<input class="search" id="qMerc" placeholder="Buscar item ou mercado… (ex.: vodka, gelo, Atacadão)" value="${esc(buscaMerc)}">
+    <div class="chips mini"><button class="chip ${!mercSel ? 'on' : ''}" data-ms="">Todos os mercados</button>${mercados.map(k => `<button class="chip ${mercSel === k ? 'on' : ''}" data-ms="${esc(k)}">${esc(nomesLoc[k])} <span class="muted">(${porLoc[k].itens.size})</span></button>`).join('')}</div>
+    <div class="mbar"><label class="small muted">Ordenar por <select id="ordMerc">${ORDENS_MERC.map(([k, l]) => `<option value="${k}" ${ordemMerc === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="small muted mchk"><input type="checkbox" id="soRec" ${soRecente ? 'checked' : ''}> Só o preço mais recente</label>
+      <span class="small muted">${L.length} preço(s)</span>
+      ${ehPC() ? '<a class="btn sec sm" href="#precos" style="text-decoration:none;margin-left:auto">Comparar lado a lado</a>' : ''}</div>` : ''}
+    ${html}
+    ${todos.length && !ehPC() ? '<a class="card linkrow" href="#precos" style="margin-top:12px"><span>📊</span><div><b>Comparar lado a lado</b><div class="small muted">Cada item com os preços de todos os mercados</div></div><span class="chev">›</span></a>' : ''}
+    <button class="fab" id="novoPrecoM">＋ Anotar preço</button>`;
+  const q = $('#qMerc'); if (q) q.oninput = () => { buscaMerc = q.value; const pos = q.selectionStart; render(); const n = $('#qMerc'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } };
+  $$('[data-ms]').forEach(b2 => b2.onclick = () => { mercSel = b2.dataset.ms; render(); });
+  const o = $('#ordMerc'); if (o) o.onchange = () => { ordemMerc = o.value; try { localStorage.setItem('gestao_ordem_mercados', ordemMerc); } catch (e) { } render(); };
+  const sr = $('#soRec'); if (sr) sr.onchange = () => { soRecente = sr.checked; render(); };
+  $$('[data-pp]').forEach(r => r.onclick = () => { const [f, id] = r.dataset.pp.split('|'); if (f === 'anotado') formCotacao(state.cotacoes.find(x => x.id === id)); else { const c = state.compras.find(x => x.id === id); if (c) formCompra(c); } });
+  $('#novoPrecoM').onclick = () => formCotacao(null, mercSel ? { local: nomesLoc[mercSel] } : null);
+  bindCommon();
+}
+
+let buscaPreco = '';
+function vPrecos() {
+  const { T, nomesLoc } = tabelaPrecos();
+  const freq = {}; Object.values(T).forEach(d => Object.keys(d).forEach(k => freq[k] = (freq[k] || 0) + 1));
+  const locais = Object.keys(freq).sort((a, b) => freq[b] - freq[a]);
+  const b = buscaPreco.trim().toLowerCase();
+  const itens = Object.keys(T).map(pid => ({ pid, p: prod(pid) })).filter(x => x.p && (!b || x.p.nome.toLowerCase().includes(b))).sort((a, c) => byNome(a.p, c.p));
+  const etiqueta = p => p.fonte === 'anotado' ? '<span class="tag anot">anotado</span>' : '<span class="tag pago">pago</span>';
+  let corpo = '';
+  if (!itens.length) corpo = Object.keys(T).length ? '<div class="empty">Nenhum item com esse nome</div>'
+    : `<div class="card empty"><div style="font-size:34px">💲</div><b>Nenhum preço ainda</b><p class="small">Toque em <b>＋ Anotar preço</b> quando estiver num mercado ou loja: o preço fica guardado sem precisar comprar. Os preços das compras também aparecem aqui.</p></div>`;
+  else if (ehPC()) {
+    const cols = locais.slice(0, 7);
+    corpo = `<div class="tbl"><table class="t big ord"><thead><tr><th>Item</th>${cols.map(k => `<th>${esc(nomesLoc[k])}</th>`).join('')}<th>Mais barato em</th></tr></thead><tbody>
+      ${itens.map(({ pid, p }) => {
+        const d = T[pid], vals = Object.values(d).map(x => x.valor), min = Math.min(...vals), max = Math.max(...vals);
+        const kMin = Object.keys(d).find(k => d[k].valor === min);
+        return `<tr><td><b>${esc(p.nome)}</b><div class="small muted">por ${esc(p.unidade)}</div></td>${cols.map(k => { const x = d[k]; return x ? `<td data-v="${x.valor}" class="${vals.length > 1 && x.valor === min ? 'barato' : ''}">${brl(x.valor)}<div class="small muted">${fmtD(x.data)} ${etiqueta(x)}</div></td>` : '<td data-v="999999999" class="muted">—</td>'; }).join('')}
+          <td data-v="${esc(nomesLoc[kMin])}">${vals.length > 1 ? `<b class="pos">${esc(nomesLoc[kMin])}</b><div class="small muted">até ${brl(max - min)} mais barato</div>` : `<span class="muted">${esc(nomesLoc[kMin])}</span>`}</td></tr>`;
+      }).join('')}</tbody></table></div>
+      ${locais.length > 7 ? `<p class="small muted">Mostrando os 7 lugares com mais preços. A coluna "Mais barato em" considera todos.</p>` : ''}`;
+  } else {
+    corpo = `<div class="list">${itens.map(({ pid, p }) => {
+      const L = Object.entries(T[pid]).sort((a, c) => a[1].valor - c[1].valor), min = L[0][1].valor;
+      return `<div class="card pcard"><div class="ph"><b>${esc(p.nome)}</b><span class="small muted">por ${esc(p.unidade)}</span></div>
+        ${L.map(([k, x]) => `<div class="pl ${L.length > 1 && x.valor === min ? 'barato' : ''}"><span>${L.length > 1 && x.valor === min ? '✅ ' : ''}${esc(nomesLoc[k])}</span><span class="small muted">${fmtD(x.data)} ${etiqueta(x)}</span><b>${brl(x.valor)}</b></div>`).join('')}</div>`;
+    }).join('')}</div>`;
+  }
+  const ult = [...state.cotacoes].sort((a, c) => (c.criadoEm || 0) - (a.criadoEm || 0)).slice(0, 15);
+  app.innerHTML = `<h2>📊 Comparar preços</h2>${ehPC() ? '' : '<a class="small" href="#mercados">‹ Voltar para Mercados</a>'}
+    <p class="muted small" style="margin-top:-8px">O preço mais recente de cada item em cada lugar. <b>Pago</b> veio de uma compra, <b>anotado</b> foi só olhado na loja. O mais barato fica em verde.</p>
+    ${Object.keys(T).length ? `<input class="search" id="qPreco" placeholder="Buscar item…" value="${esc(buscaPreco)}">` : ''}
+    ${corpo}
+    ${ult.length ? `<h3>Últimos preços anotados</h3><div class="list">${ult.map(q => `<div class="row" data-q="${q.id}"><div class="ic">💲</div><div class="m"><div class="t">${esc(prod(q.produtoId)?.nome || q.nome || 'Item')}</div><div class="d">${esc(q.local || 'Sem local')} · ${fmtD(q.data)}${q.por ? ' · ' + esc(q.por) : ''}</div></div><div class="r"><b>${brl(q.valorUnit)}</b><div class="d">por ${esc(prod(q.produtoId)?.unidade || 'un')}</div></div></div>`).join('')}</div>` : ''}
+    <button class="fab" id="novoPreco">＋ Anotar preço</button>`;
+  const q = $('#qPreco'); if (q) q.oninput = () => { buscaPreco = q.value; const pos = q.selectionStart; render(); const n = $('#qPreco'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } };
+  $$('[data-q]').forEach(r => r.onclick = () => formCotacao(state.cotacoes.find(x => x.id === r.dataset.q)));
+  $('#novoPreco').onclick = () => formCotacao(null);
   ativarOrdenacao(); bindCommon();
+}
+
+// anotar o preço de um item numa loja, sem comprar (não mexe no estoque)
+function formCotacao(q, pre) {
+  const novo = !q; q = q || { produtoId: pre?.produtoId || '', local: pre?.local || '', valorUnit: '', data: hoje(), obs: '' };
+  const opcoesProd = sel => `<option value="">Escolha o item…</option>` + ['bebida', 'componente'].map(cat => `<optgroup label="${cat === 'bebida' ? 'Bebidas' : 'Componentes'}">${state.produtos.filter(p => p.categoria === cat).sort(byNome).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</optgroup>`).join('');
+  const locs = locaisConhecidos().slice(0, 6);
+  openSheet(novo ? '💲 Anotar preço' : 'Editar preço anotado', `
+    <form id="fq">
+      <p class="small muted" style="margin-top:-6px">Guarda o preço sem registrar compra. O estoque não muda.</p>
+      <label class="f">Onde viu o preço?<input name="local" value="${esc(q.local)}" placeholder="Ex.: Atacadão, Assaí, adega do bairro" autocomplete="off"></label>
+      ${locs.length ? `<div class="chips mini">${locs.map(l => `<button type="button" class="chip" data-ql="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}
+      <div class="two"><label class="f">Item<select name="item">${opcoesProd(q.produtoId)}</select></label><label class="f">Data<input type="date" name="data" value="${q.data || hoje()}"></label></div>
+      <button type="button" class="btn sec sm" id="qNovoItem" style="margin:-4px 0 10px">＋ Item que ainda não existe</button>
+      <label class="f"><span id="qRot">Preço de 1 unidade (R$)</span><input name="valor" inputmode="decimal" value="${q.valorUnit ? inNum(q.valorUnit) : ''}" placeholder="0,00"></label>
+      <div class="small muted" id="qComp" style="margin:-4px 2px 10px"></div>
+      <label class="f">Observação (opcional)<input name="obs" value="${esc(q.obs || '')}" placeholder="Ex.: promoção até sábado, só no atacado (6 un)"></label>
+      ${novo ? '' : '<button type="button" class="btn danger sm" id="delQ">Apagar este preço</button>'}
+      <div class="sfoot">${novo ? '<button type="button" class="btn sec" id="qMais">Salvar e anotar outro</button>' : '<span></span>'}<button class="btn big">Salvar preço</button></div>
+    </form>`, (el, sh) => {
+    const f = $('#fq', el);
+    const atual = () => {
+      const p = prod(f.item.value);
+      $('#qRot', el).textContent = p ? `Preço de 1 ${p.unidade} (R$)` : 'Preço de 1 unidade (R$)';
+      const m = p && melhorLocal(p.id);
+      $('#qComp', el).textContent = !p ? '' : m ? `Mais barato que já viu: ${brl(m.v)} em ${m.local}` : (p.custoMedio ? `Custo médio no estoque: ${brl(p.custoMedio)}` : '');
+    };
+    f.item.onchange = atual; atual();
+    $$('[data-ql]', el).forEach(b => b.onclick = () => { f.local.value = b.dataset.ql; f.item.focus(); });
+    $('#qNovoItem', el).onclick = () => formProduto(null, id => { f.item.innerHTML = opcoesProd(id); f.item.value = id; atual(); f.valor.focus(); });
+    const salvar = (maisUm) => {
+      const p = prod(f.item.value), v = num(f.valor.value);
+      if (!p) return toast('Escolha o item');
+      if (!(v > 0)) return toast('Digite o preço');
+      const d = { produtoId: p.id, nome: p.nome, local: f.local.value.trim(), valorUnit: r2(v), data: f.data.value || hoje(), obs: f.obs.value.trim(), criadoEm: q.criadoEm || Date.now(), por: q.por || nomeUsuario() };
+      store.batch(() => { if (novo) store.add('cotacoes', d); else store.update('cotacoes', q.id, d); registrar(novo ? 'Anotou preço' : 'Editou preço anotado', `${p.nome}: ${brl(d.valorUnit)} por ${p.unidade}${d.local ? ' em ' + d.local : ''}`); });
+      toast('Preço anotado ✔');
+      if (maisUm) { f.item.value = ''; f.valor.value = ''; f.obs.value = ''; atual(); f.item.focus(); } else sh.close();
+    };
+    f.onsubmit = e => { e.preventDefault(); salvar(false); };
+    const mais = $('#qMais', el); if (mais) mais.onclick = () => salvar(true);
+    if (!novo) $('#delQ', el).onclick = () => { if (confirm('Apagar este preço anotado?')) { store.batch(() => { store.remove('cotacoes', q.id); registrar('Apagou preço anotado', `${q.nome || ''} · ${brl(q.valorUnit)}`); }); sh.close(); toast('Preço apagado'); } };
+  });
 }
 
 // ---------------------------------------------------------------- calendário de eventos
@@ -2112,6 +2259,10 @@ function exportarExcel(qual) {
     const L = E.map(e => { const v = [Number(e.preco) || 0, r2(custoItens(e)), r2(somaGastos(e.id)), Number(e.outrosCustos) || 0, r2(lucroEvento(e))]; v.forEach((x, i) => tot[i] += x); return [e.data, e.nome || '', e.cliente || '', e.convidados || 0, e.horas || 0, (STATUS[e.status] || STATUS.orcamento)[0], ...v]; });
     abas.push({ nome: 'Eventos', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Evento', largura: 30 }, { titulo: 'Cliente', largura: 20 }, { titulo: 'Convidados', tipo: 'numero', largura: 12 }, { titulo: 'Horas', tipo: 'numero', largura: 8 }, { titulo: 'Situação', largura: 13 }, { titulo: 'Valor cobrado', tipo: 'dinheiro', largura: 15 }, { titulo: 'Custo itens', tipo: 'dinheiro', largura: 14 }, { titulo: 'Gasto rápido', tipo: 'dinheiro', largura: 14 }, { titulo: 'Outros custos', tipo: 'dinheiro', largura: 14 }, { titulo: 'Lucro', tipo: 'dinheiro', largura: 14 }], linhas: L, total: ['', 'TOTAL', '', '', '', '', ...tot.map(r2)] });
   }
+  if (qual === 'tudo' && state.cotacoes.length) {
+    abas.push({ nome: 'Preços anotados', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Local', largura: 22 }, { titulo: 'Item', largura: 30 }, { titulo: 'Unidade', largura: 11 }, { titulo: 'Preço por unidade', tipo: 'dinheiro', largura: 18 }, { titulo: 'Observação', largura: 30 }, { titulo: 'Anotado por', largura: 16 }],
+      linhas: [...state.cotacoes].sort((a, b) => (a.data || '').localeCompare(b.data || '')).map(q => [q.data, q.local || '', prod(q.produtoId)?.nome || q.nome || '', prod(q.produtoId)?.unidade || '', r2(q.valorUnit), q.obs || '', q.por || '']) });
+  }
   if (qual === 'tudo') {
     abas.push({ nome: 'Gasto rápido', colunas: [{ titulo: 'Data', tipo: 'data', largura: 12 }, { titulo: 'Evento', largura: 28 }, { titulo: 'O que saiu', largura: 34 }, { titulo: 'Custo', tipo: 'dinheiro', largura: 12 }, { titulo: 'Anotado por', largura: 16 }],
       linhas: [...state.gastos].sort((a, b) => (a.data || '').localeCompare(b.data || '')).map(g => [g.data, state.eventos.find(e => e.id === g.eventoId)?.nome || '', descreveConsumo(g), r2(custoConsumo(g)), g.por || '']) });
@@ -2181,11 +2332,6 @@ function gerarProposta(r, o) {
   });
 }
 // lista de compras: o que falta, agrupado pela loja mais barata
-function melhorLocal(pid) {
-  let melhor = null;
-  state.compras.forEach(c => c.itens.forEach(i => { if (i.produtoId === pid && i.valorUnit > 0 && (!melhor || i.valorUnit < melhor.v)) melhor = { local: c.local || 'Sem local', v: i.valorUnit }; }));
-  return melhor;
-}
 function imprimirListaCompras(faltando, titulo) {
   if (!faltando.length) return toast('Não falta nada: tudo já está em estoque 👍');
   const grupos = {};
@@ -2196,7 +2342,7 @@ function imprimirListaCompras(faltando, titulo) {
     return `<h2>🛒 ${esc(loja)}</h2><table><tr><th style="width:24px"></th><th>Item</th><th class="r">Quantidade</th><th class="r">Preço aprox.</th><th class="r">Subtotal</th></tr>
       ${ls.map(l => `<tr><td><span class="chk"></span></td><td>${esc(l.p.nome)}</td><td class="r">${fmtN(l.falta)} ${esc(l.p.unidade)}</td><td class="r">${brl(l.preco)}</td><td class="r">${brl(l.falta * l.preco)}</td></tr>`).join('')}
       <tr class="tot"><td></td><td>Subtotal</td><td></td><td></td><td class="r">${brl(sub)}</td></tr></table>`;
-  }).join('') + `<div class="preco"><div>Total estimado da lista</div><b>${brl(total)}</b></div><div class="rod">Cada item está na loja onde foi comprado mais barato. Os preços são do histórico de compras e podem ter mudado.</div>`;
+  }).join('') + `<div class="preco"><div>Total estimado da lista</div><b>${brl(total)}</b></div><div class="rod">Cada item está na loja onde o preço mais recente é o mais barato (das compras e dos preços anotados). Os preços podem ter mudado.</div>`;
   imprimirOuPDF(documentoHTML('Lista de compras', corpo), `lista-de-compras-${hoje()}.pdf`);
 }
 
@@ -2204,7 +2350,7 @@ function imprimirListaCompras(faltando, titulo) {
 async function backupAgora(manual) {
   const D = window.WMIX_DESKTOP; if (!D || !D.backup) return;
   try {
-    const dados = JSON.stringify({ versao: 2, app: 'Gestão WMix', criadoEm: new Date().toISOString(), produtos: state.produtos, compras: state.compras, eventos: state.eventos, gastos: state.gastos, drinks: state.drinks, config: state.config });
+    const dados = JSON.stringify({ versao: 2, app: 'Gestão WMix', criadoEm: new Date().toISOString(), produtos: state.produtos, compras: state.compras, eventos: state.eventos, gastos: state.gastos, drinks: state.drinks, cotacoes: state.cotacoes, config: state.config });
     const r = await D.backup(dados);
     try { localStorage.setItem('gestao_ult_backup', String(Date.now())); } catch (e) { }
     if (manual) toast('Backup salvo ✔ (' + r.arquivo + ')');
@@ -2432,7 +2578,7 @@ document.addEventListener('keydown', e => {
   }
   if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K') && ehPC() && !document.body.classList.contains('auth-mode')) { e.preventDefault(); abrirBusca(); return; }
   if (e.altKey && /^[1-9]$/.test(e.key) && !stack.length && !document.body.classList.contains('auth-mode')) {
-    e.preventDefault(); navTo(['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'relatorios', 'precos', 'historico', 'drinks'][+e.key - 1]);
+    e.preventDefault(); navTo(['inicio', 'estoque', 'compras', 'eventos', 'orcamento', 'relatorios', 'mercados', 'historico', 'drinks'][+e.key - 1]);
   }
 });
 

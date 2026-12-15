@@ -342,6 +342,18 @@ body.pc .dgrid{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
 .cdp input{width:100%;padding:8px 6px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--ink);font-size:15px;text-align:center}
 .card.est{margin:4px 0 8px;border:1px dashed var(--line)}
 .ing .rm,.cdp .rm{border:0;background:var(--t-bad);color:var(--bad);border-radius:9px;height:38px;cursor:pointer}
+.tag.anot{background:var(--t-warn);color:var(--warn)}.tag.pago{background:var(--t-ok);color:var(--ok)}
+.tag.anot,.tag.pago{font-size:10px;padding:1px 6px}
+.pcard .ph{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:6px}
+.pcard .pl{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:7px 8px;border-radius:8px}
+.pcard .pl span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pcard .pl.barato{background:rgba(34,197,94,.14)}
+.mbar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin:4px 0 12px}
+.mbar select{margin-left:6px;padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--field);color:var(--ink);font-size:14px}
+.mchk{display:flex;align-items:center;gap:6px;cursor:pointer}
+.list .sep{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:12px 4px 4px}
+.row.barato-l,tr.barato-l td{background:rgba(34,197,94,.10)}
+.row .m{min-width:0;flex:1 1 auto}.row .m .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row .r{flex:none}
 </style>
 </head>
 <body>
@@ -360,7 +372,7 @@ body.pc .dgrid{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
     <a href="#eventos" data-tab="eventos" title="Eventos (Alt+4)"><span>🎉</span><b>Eventos</b><kbd>Alt+4</kbd></a>
     <a href="#orcamento" data-tab="orcamento" title="Orçamento (Alt+5)"><span>🧮</span><b>Orçamento</b><kbd>Alt+5</kbd></a>
     <a href="#relatorios" data-tab="relatorios" title="Relatórios (Alt+6)"><span>📊</span><b>Relatórios</b><kbd>Alt+6</kbd></a>
-    <a href="#precos" data-tab="precos" title="Comparar preços (Alt+7)"><span>💲</span><b>Preços</b><kbd>Alt+7</kbd></a>
+    <a href="#mercados" data-tab="mercados" title="Mercados e preços (Alt+7)"><span>🏪</span><b>Mercados</b><kbd>Alt+7</kbd></a>
     <a href="#drinks" data-tab="drinks" title="Drinks (Alt+9)"><span>🍹</span><b>Drinks</b><kbd>Alt+9</kbd></a>
     <a href="#historico" data-tab="historico" title="Histórico (Alt+8)"><span>🕘</span><b>Histórico</b><kbd>Alt+8</kbd></a>
   </nav>
