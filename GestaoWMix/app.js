@@ -753,8 +753,11 @@ let filtroEst = 'todos', buscaEst = '';
 // Estoque mostra só o que TEM (quantidade maior que zero). O que acabou fica na aba "Acabaram".
 const temEstoque = p => (Number(p.estoque) || 0) > 0;
 const itemUsado = id => state.compras.some(c => c.itens.some(i => i.produtoId === id)) || state.eventos.some(e => (e.itens || []).some(i => i.produtoId === id)) || state.gastos.some(g => g.produtoId === id);
+// item que só tem preço anotado (nunca foi comprado nem usado): não é "acabou", só não foi comprado ainda
+const soPreco = id => !itemUsado(id) && state.cotacoes.some(q => q.produtoId === id);
+const emDrink = id => state.drinks.some(d => (d.itens || []).some(i => i.produtoId === id));
 function vEstoque() {
-  const zerados = state.produtos.filter(p => !temEstoque(p));
+  const zerados = state.produtos.filter(p => !temEstoque(p) && !soPreco(p.id));
   if (filtroEst === 'zerados' && !zerados.length) filtroEst = 'todos';
   app.innerHTML = `<h2>Estoque</h2>
     ${ehPC() ? `<div class="acoes"><button class="btn sec sm" data-pc="importarEstoque">📥 Importar planilha</button><a class="btn sec sm" href="#contagem">📋 Contagem de estoque</a><button class="btn sec sm" data-pc="excelEstoque">⬇️ Excel</button></div>` : ''}
@@ -764,7 +767,7 @@ function vEstoque() {
     <button class="fab" data-act="novoProd">＋ Item</button>`;
   const desenha = () => {
     let P = [...state.produtos].sort(byNome);
-    if (filtroEst === 'zerados') P = P.filter(p => !temEstoque(p));
+    if (filtroEst === 'zerados') P = P.filter(p => !temEstoque(p) && !soPreco(p.id));
     else {
       P = P.filter(temEstoque);
       if (filtroEst === 'baixo') P = P.filter(p => (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo);
@@ -772,7 +775,7 @@ function vEstoque() {
     }
     if (buscaEst) P = P.filter(p => p.nome.toLowerCase().includes(buscaEst.toLowerCase()));
     const tot = P.reduce((s, p) => s + Math.max(0, p.estoque || 0) * (p.custoMedio || 0), 0);
-    const semUso = zerados.filter(p => !itemUsado(p.id));
+    const semUso = zerados.filter(p => !itemUsado(p.id) && !emDrink(p.id));
     const cab = filtroEst === 'zerados'
       ? `<div class="small muted" style="margin:0 2px 8px">Itens que já acabaram. Eles continuam cadastrados para facilitar a próxima compra.</div>${semUso.length ? `<button class="btn sec sm" id="limpar" style="margin-bottom:10px">🧹 Apagar ${semUso.length} item(ns) que nunca foram usados</button>` : ''}`
       : `<div class="small muted" style="margin:0 2px 8px">${P.length} itens em estoque · valor estimado ${brl(tot)}</div>`;
@@ -1974,7 +1977,7 @@ function vMercados() {
   const tag = p => p.fonte === 'anotado' ? '<span class="tag anot">anotado</span>' : '<span class="tag pago">pago</span>';
   const grupo = p => ordemMerc === 'mercado' ? p.local : ordemMerc === 'item' ? nomeP(p) : null;
   let html = '', g0 = null;
-  if (!todos.length) html = `<div class="card empty"><div style="font-size:34px">🏪</div><b>Nenhum preço ainda</b><p class="small">Toque em <b>＋ Anotar preço</b> quando estiver num mercado ou loja. Os preços das compras também aparecem aqui sozinhos.</p></div>`;
+  if (!todos.length) html = `<div class="card empty"><div style="font-size:34px">🏪</div><b>Nenhum preço ainda</b><p class="small">Toque em <b>＋ Anotar preço</b> quando estiver num mercado ou loja, ou em <b>📋 Colar lista de preços</b> se recebeu uma lista pronta. Os preços das compras também aparecem aqui sozinhos.</p></div>`;
   else if (!L.length) html = '<div class="empty">Nada encontrado com essa busca</div>';
   else if (ehPC()) {
     html = `<div class="tbl"><table class="t big"><thead><tr><th>Mercado</th><th>Item</th><th>Preço</th><th>Data</th><th>Origem</th></tr></thead><tbody>${L.map(p => {
@@ -1993,6 +1996,7 @@ function vMercados() {
   }
   app.innerHTML = `<h2>🏪 Mercados</h2>
     <p class="muted small" style="margin-top:-8px">Todos os preços que você anotou ou pagou, por mercado. O mais barato de cada item fica com ✅.</p>
+    <div class="acoes"><button class="btn sec sm" id="colarLista">📋 Colar lista de preços</button></div>
     ${todos.length ? `<input class="search" id="qMerc" placeholder="Buscar item ou mercado… (ex.: vodka, gelo, Atacadão)" value="${esc(buscaMerc)}">
     <div class="chips mini"><button class="chip ${!mercSel ? 'on' : ''}" data-ms="">Todos os mercados</button>${mercados.map(k => `<button class="chip ${mercSel === k ? 'on' : ''}" data-ms="${esc(k)}">${esc(nomesLoc[k])} <span class="muted">(${porLoc[k].itens.size})</span></button>`).join('')}</div>
     <div class="mbar"><label class="small muted">Ordenar por <select id="ordMerc">${ORDENS_MERC.map(([k, l]) => `<option value="${k}" ${ordemMerc === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -2007,8 +2011,122 @@ function vMercados() {
   const o = $('#ordMerc'); if (o) o.onchange = () => { ordemMerc = o.value; try { localStorage.setItem('gestao_ordem_mercados', ordemMerc); } catch (e) { } render(); };
   const sr = $('#soRec'); if (sr) sr.onchange = () => { soRecente = sr.checked; render(); };
   $$('[data-pp]').forEach(r => r.onclick = () => { const [f, id] = r.dataset.pp.split('|'); if (f === 'anotado') formCotacao(state.cotacoes.find(x => x.id === id)); else { const c = state.compras.find(x => x.id === id); if (c) formCompra(c); } });
+  $('#colarLista').onclick = () => colarListaPrecos();
   $('#novoPrecoM').onclick = () => formCotacao(null, mercSel ? { local: nomesLoc[mercSel] } : null);
   bindCommon();
+}
+
+// ---------------------------------------------------------------- colar lista de preços (texto livre, ex.: do WhatsApp)
+const RE_PRECO_LINHA = /^\s*R\$\s*([\d.]+(?:,\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:cada|a unidade|un\.?)?\s*$/i;
+const RE_VOL = /(\d+(?:[.,]\d+)?)\s*(ml|m|l|lt|litros?)\b/i;   // "700m" também vale como ml
+const temVolume = s => RE_VOL.test(s) || /\b\d+\s*x\s*\d+/i.test(s);
+// tira o que o WhatsApp põe na frente ao copiar ("[15/12/2026 16:20] Pai: ", "15/12/2026 16:20 - Pai: ") e o *negrito*
+function limpaLinhaZap(l) {
+  l = String(l).replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/\s+/g, ' ').trim();
+  l = l.replace(/^\[\d{1,2}[:/.]\d{1,2}(?:[:/.]\d{1,4})?(?:,?\s*\d{1,2}[:/.]\d{1,2}(?:[:/.]\d{2,4})?)?\]\s*[^:]{1,40}:\s*/, '');
+  l = l.replace(/^\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*-\s*[^:]{1,40}:\s*/, '');
+  l = l.replace(/^[*_~]+|[*_~]+$/g, '').replace(/^([-•]\s*)[*_~]+/, '$1').trim();
+  if (/^(encaminhada|forwarded|<m[ií]dia oculta>|<media omitted>|esta mensagem foi apagada)$/i.test(l)) return '';
+  return l;
+}
+function lerListaPrecos(texto) {
+  const linhas = String(texto || '').replace(/\r/g, '').split('\n').map(limpaLinhaZap).filter(Boolean);
+  const blocos = []; let atual = [];
+  linhas.forEach(l => {
+    const m = RE_PRECO_LINHA.exec(l);
+    if (m) { blocos.push({ linhas: atual, preco: num(m[1].includes(',') ? m[1] : m[1]) }); atual = []; }
+    else atual.push(l);
+  });
+  let mercado = '';
+  const itens = [];
+  blocos.forEach((b, bi) => {
+    let L = [...b.linhas];
+    // primeiro bloco: o que vem antes do primeiro "- " é o nome do mercado
+    if (bi === 0) { const iDash = L.findIndex(l => /^[-•*]\s*/.test(l)); if (iDash > 0) { mercado = L.slice(0, iDash).join(' '); L = L.slice(iDash); } }
+    if (!L.length || !(b.preco > 0)) return;
+    const limpa = l => l.replace(/^[-•*]\s*/, '').trim();
+    let nome, resto;
+    if (/^[-•*]\s*/.test(L[0])) { nome = limpa(L[0]); resto = L.slice(1); }
+    else {
+      // sem traço: junta as linhas até aparecer o tamanho (ml / L)
+      let k = 0; const partes = [];
+      while (k < L.length && !/^[-•*]\s*/.test(L[k])) { partes.push(L[k]); k++; if (temVolume(L[k - 1])) break; }
+      if (!partes.some(temVolume) && partes.length > 1) { k = 1; partes.length = 1; }
+      nome = partes.join(' '); resto = L.slice(k);
+    }
+    const notas = resto.filter(l => /R\$|\bsai\b|\bcada\b/i.test(l)).map(limpa);
+    const opcoes = resto.filter(l => !/R\$|\bsai\b|\bcada\b/i.test(l)).map(limpa);
+    const obs = [opcoes.length ? 'Opções: ' + opcoes.join(', ') : '', ...notas].filter(Boolean).join(' · ');
+    const vm = RE_VOL.exec(nome); let volumeMl = 0;
+    const fardo = /fardo|\b\d+\s*x\s*\d+/i.test(nome + ' ' + obs);
+    if (vm && !fardo) { const v = num(vm[1]); volumeMl = /^m/i.test(vm[2]) ? v : Math.round(v * 1000); }
+    const componente = /\b(agua|xarope|refri|refrigerante|gelo|copo|suco|tonica|soda|energetico|guardanapo|canudo|limao|acucar|xarope)\b/.test(normaliz2(nome));
+    itens.push({ nome: nome.charAt(0).toUpperCase() + nome.slice(1), preco: r2(b.preco), obs, volumeMl, categoria: componente ? 'componente' : 'bebida', unidade: fardo ? 'fardo' : 'garrafa' });
+  });
+  return { mercado, itens };
+}
+// acha o item do estoque mais parecido pelo nome (ou nenhum)
+function itemParecido(nome) {
+  const tk = s => normaliz2(s).split(' ').filter(w => w.length > 1);
+  const a = new Set(tk(nome)); let melhor = null, nota = 0;
+  state.produtos.forEach(p => {
+    const b = tk(p.nome); if (!b.length) return;
+    const iguais = b.filter(w => a.has(w)).length;
+    const n = iguais / Math.max(a.size, b.length);
+    if (n > nota) { nota = n; melhor = p; }
+  });
+  return nota >= 0.6 ? melhor : null;
+}
+const normaliz2 = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/(\d)\s*(ml|l)\b/g, '$1$2').replace(/[^a-z0-9 ]/g, ' ').replace(/\bgim\b/g, 'gin').replace(/\s+/g, ' ').trim();
+
+function colarListaPrecos(textoInicial) {
+  openSheet('📋 Colar lista de preços', `
+    <p class="small muted" style="margin-top:-6px">Cole a lista do jeito que está (do WhatsApp, bloco de notas…). Cada item com o preço embaixo, tipo <b>R$ 33,00</b>. Os sabores ou opções embaixo do nome viram observação.</p>
+    <label class="f">Lista<textarea id="clTxt" rows="9" placeholder="Depósito JOCA&#10;- Vodka Smirnoff 998ml&#10;R$ 33,00&#10;&#10;- Gim Tanqueray 750ml&#10;R$ 99,00"></textarea></label>
+    <div class="btns" style="margin-top:0"><button type="button" class="btn sec" id="clLer">🔎 Ler a lista</button>${ehPC() ? '<label class="btn sec sm" style="cursor:pointer">📄 Abrir arquivo .txt<input type="file" id="clArq" accept=".txt,text/plain" hidden></label>' : ''}</div>
+    ${ehPC() ? '<p class="small muted" style="margin:6px 2px 0">Dica: no WhatsApp do computador, selecione as mensagens, copie e, com a aba Mercados aberta, aperte <b>Ctrl+V</b>.</p>' : ''}
+    <div id="clPrev"></div>
+    <div class="sfoot" id="clFoot" hidden><span class="small muted" id="clInfo"></span><button class="btn big" id="clOk">Salvar preços</button></div>`, (el, sh) => {
+    let dados = null;
+    const opcoesProd = sel => `<option value="">＋ Item novo</option>` + [...state.produtos].sort(byNome).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>= ${esc(p.nome)}</option>`).join('');
+    const info = () => { const n = $$('.clr input[type=checkbox]:checked', el).length; $('#clInfo', el).textContent = n + ' preço(s) marcados'; $('#clOk', el).disabled = !n; };
+    $('#clLer', el).onclick = () => {
+      dados = lerListaPrecos($('#clTxt', el).value);
+      if (!dados.itens.length) { $('#clPrev', el).innerHTML = '<div class="note">❗ Não achei nenhum preço. Confira se cada preço está numa linha sozinho, tipo <b>R$ 33,00</b>.</div>'; $('#clFoot', el).hidden = true; return; }
+      $('#clPrev', el).innerHTML = `
+        <label class="f" style="margin-top:12px">Mercado / loja<input id="clMerc" value="${esc(dados.mercado)}" placeholder="Onde são esses preços?"></label>
+        <div class="two"><label class="f">Data dos preços<input type="date" id="clData" value="${hoje()}"></label><div></div></div>
+        <h3>Confira os ${dados.itens.length} itens</h3>
+        <p class="small muted" style="margin:-4px 2px 8px">Se o item já existir no estoque, escolha ele na lista para não repetir. Desmarque o que não quiser salvar.</p>
+        <div class="cll">${dados.itens.map((it, k) => { const ex = itemParecido(it.nome); return `<div class="clr" data-k="${k}">
+          <input type="checkbox" checked aria-label="Salvar">
+          <div class="cm"><input class="cn" value="${esc(it.nome)}">
+            <select class="cp">${opcoesProd(ex?.id)}</select>
+            ${it.obs ? `<div class="small muted">${esc(it.obs)}</div>` : ''}</div>
+          <div class="cv"><input class="cpr" inputmode="decimal" value="${it.preco.toFixed(2).replace('.', ',')}"><select class="cc"><option value="bebida" ${it.categoria === 'bebida' ? 'selected' : ''}>Bebida</option><option value="componente" ${it.categoria === 'componente' ? 'selected' : ''}>Componente</option></select></div></div>`; }).join('')}</div>`;
+      $$('.clr', el).forEach(r => { const s2 = $('.cp', r), c = $('.cc', r); const t = () => { c.hidden = !!s2.value; r.classList.toggle('existe', !!s2.value); }; s2.onchange = t; t(); $('input[type=checkbox]', r).onchange = () => { r.classList.toggle('off', !$('input[type=checkbox]', r).checked); info(); }; });
+      $('#clFoot', el).hidden = false; info();
+    };
+    const arq = $('#clArq', el); if (arq) arq.onchange = async e => { const f = e.target.files[0]; if (!f) return; $('#clTxt', el).value = await f.text(); $('#clLer', el).click(); };
+    if (textoInicial) { $('#clTxt', el).value = textoInicial; setTimeout(() => $('#clLer', el).click(), 30); }
+    $('#clOk', el).onclick = () => {
+      if (!dados) return;
+      const local = $('#clMerc', el).value.trim(), data = $('#clData', el).value || hoje();
+      if (!local && !confirm('Salvar sem o nome do mercado?')) return;
+      let novos = 0, n = 0;
+      store.batch(() => {
+        $$('.clr', el).forEach(r => {
+          if (!$('input[type=checkbox]', r).checked) return;
+          const it = dados.itens[+r.dataset.k], v = num($('.cpr', r).value), nome = $('.cn', r).value.trim(); if (!(v > 0) || !nome) return;
+          let pid = $('.cp', r).value;
+          if (!pid) { pid = store.add('produtos', { nome, categoria: $('.cc', r).value, unidade: it.unidade, volumeMl: it.volumeMl, estoque: 0, custoMedio: 0, minimo: 0, criadoEm: Date.now() }); novos++; }
+          store.add('cotacoes', { produtoId: pid, nome, local, valorUnit: r2(v), data, obs: it.obs, criadoEm: Date.now() + n, por: nomeUsuario() }); n++;
+        });
+        registrar('Colou lista de preços', `${n} preço(s)${local ? ' de ' + local : ''}${novos ? ', ' + novos + ' item(ns) novo(s)' : ''}`);
+      });
+      sh.close(); toast(`${n} preço(s) salvos${novos ? ' · ' + novos + ' item(ns) novo(s)' : ''} ✔`);
+    };
+  });
 }
 
 let buscaPreco = '';
@@ -2059,7 +2177,7 @@ function formCotacao(q, pre) {
   const locs = locaisConhecidos().slice(0, 6);
   openSheet(novo ? '💲 Anotar preço' : 'Editar preço anotado', `
     <form id="fq">
-      <p class="small muted" style="margin-top:-6px">Guarda o preço sem registrar compra. O estoque não muda.</p>
+      <p class="small muted" style="margin-top:-6px">Guarda o preço sem registrar compra. O estoque não muda. ${novo ? 'Tem uma lista inteira? <a href="#" id="qColar">Colar lista de preços</a>' : ''}</p>
       <label class="f">Onde viu o preço?<input name="local" value="${esc(q.local)}" placeholder="Ex.: Atacadão, Assaí, adega do bairro" autocomplete="off"></label>
       ${locs.length ? `<div class="chips mini">${locs.map(l => `<button type="button" class="chip" data-ql="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}
       <div class="two"><label class="f">Item<select name="item">${opcoesProd(q.produtoId)}</select></label><label class="f">Data<input type="date" name="data" value="${q.data || hoje()}"></label></div>
@@ -2078,6 +2196,7 @@ function formCotacao(q, pre) {
       $('#qComp', el).textContent = !p ? '' : m ? `Mais barato que já viu: ${brl(m.v)} em ${m.local}` : (p.custoMedio ? `Custo médio no estoque: ${brl(p.custoMedio)}` : '');
     };
     f.item.onchange = atual; atual();
+    const qc = $('#qColar', el); if (qc) qc.onclick = e => { e.preventDefault(); sh.close(); setTimeout(colarListaPrecos, 80); };
     $$('[data-ql]', el).forEach(b => b.onclick = () => { f.local.value = b.dataset.ql; f.item.focus(); });
     $('#qNovoItem', el).onclick = () => formProduto(null, id => { f.item.innerHTML = opcoesProd(id); f.item.value = id; atual(); f.valor.focus(); });
     const salvar = (maisUm) => {
@@ -2558,6 +2677,13 @@ function alternarMenu() {
   try { localStorage.setItem('gestao_menu_min', min ? '1' : '0'); } catch (e) { }
 }
 $('#btnSide').onclick = alternarMenu;
+document.addEventListener('paste', e => {
+  if (tab !== 'mercados' || stack.length || document.body.classList.contains('auth-mode')) return;
+  const alvo = e.target; if (alvo && (alvo.tagName === 'INPUT' || alvo.tagName === 'TEXTAREA' || alvo.isContentEditable)) return;
+  const t = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+  if (!/R\$\s*\d/.test(t)) return toast('Copie uma lista com preços (tipo R$ 33,00) e cole de novo');
+  e.preventDefault(); colarListaPrecos(t);
+});
 $('#btnBusca').onclick = () => abrirBusca();
 if (window.WMIX_DESKTOP && window.WMIX_DESKTOP.aoZoom) window.WMIX_DESKTOP.aoZoom(v => toast('Zoom: ' + Math.round(v * 100) + '%'));
 let resizeT; window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (aplicarModoPC()) render(); }, 150); });
