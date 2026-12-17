@@ -924,7 +924,7 @@ function itemsEditor(box, itens, mode, onChange, opts = {}) {
   };
   const mostraDica = (row, pl, loc) => {
     const d = $('.pdica', row); if (!d) return;
-    if (pl) { d.hidden = false; d.innerHTML = `💲 Preço ${pl.fonte === 'anotado' ? 'anotado' : 'pago'} no ${esc(loc)} em ${fmtD(pl.data)}`; }
+    if (pl) { d.hidden = false; d.innerHTML = `💲 Preço ${pl.fonte === 'anotado' ? 'anotado' : 'pago'} no ${esc(acharMercado(loc) || loc)} em ${fmtD(pl.data)}`; }
     else d.hidden = true;
   };
   const novoInline = (row, nome) => {
@@ -952,9 +952,11 @@ function itemsEditor(box, itens, mode, onChange, opts = {}) {
       // na compra: os itens com preço no mercado digitado aparecem primeiro, com o preço
       const loc = mode === 'compra' && opts.getLocal ? opts.getLocal().trim() : '';
       const noLoc = id => loc ? precoNoLocal(id, loc) : null;
-      const P = [...state.produtos].filter(p => !q || normaliz2(p.nome).includes(qn)).sort((a, b) => (noLoc(b.id) ? 1 : 0) - (noLoc(a.id) ? 1 : 0) || byNome(a, b)).slice(0, loc ? 12 : 7);
+      const ordenados = [...state.produtos].filter(p => !q || normaliz2(p.nome).includes(qn)).sort((a, b) => (noLoc(b.id) ? 1 : 0) - (noLoc(a.id) ? 1 : 0) || byNome(a, b));
+      const nLoc = loc ? ordenados.filter(p => noLoc(p.id)).length : 0;
+      const P = ordenados.slice(0, Math.max(nLoc + 5, q ? 30 : 10));
       const exato = state.produtos.some(p => p.nome.toLowerCase() === q);
-      list.innerHTML = (loc && P.some(p => noLoc(p.id)) && !q ? `<div class="small muted" style="padding:6px 10px">Com preço no ${esc(loc)}:</div>` : '') + P.map(p => { const pl = noLoc(p.id); return `<button type="button" data-p="${p.id}"><span>${esc(p.nome)}</span><small>${pl ? `💲 ${brl(pl.valor)} no ${esc(loc)} · ` : ''}${p.categoria === 'bebida' ? 'Bebida' : 'Componente'} · tem ${fmtN(p.estoque)} ${esc(p.unidade)}</small></button>`; }).join('')
+      list.innerHTML = (loc && P.some(p => noLoc(p.id)) && !q ? `<div class="small muted" style="padding:6px 10px">${nLoc} item(ns) com preço no ${esc(acharMercado(loc) || loc)}:</div>` : '') + P.map(p => { const pl = noLoc(p.id); return `<button type="button" data-p="${p.id}"><span>${esc(p.nome)}</span><small>${pl ? `💲 ${brl(pl.valor)} · ` : ''}${p.categoria === 'bebida' ? 'Bebida' : 'Componente'} · tem ${fmtN(p.estoque)} ${esc(p.unidade)}</small></button>`; }).join('')
         + (q && !exato ? `<button type="button" data-new="1" class="new">➕ Cadastrar “${esc(inp.value.trim())}”</button>` : '')
         + (!q && !P.length ? '<div class="small muted" style="padding:10px">Digite o nome do item para cadastrar.</div>' : '');
       list.hidden = !list.innerHTML;
@@ -997,7 +999,18 @@ function itemsEditor(box, itens, mode, onChange, opts = {}) {
           : { produtoId: pid, nome, qtd: r3(q), custoUnit: r3(custoDe(row)) };
       }).filter(Boolean);
     },
-    set(novos) { wrap.innerHTML = ''; (novos.length ? novos : [{}]).forEach(addRow); onChange && onChange(); }
+    set(novos) { wrap.innerHTML = ''; (novos.length ? novos : [{}]).forEach(addRow); onChange && onChange(); },
+    // junta itens novos aos que já estão (soma a quantidade se o item já estiver na lista)
+    adicionar(lista) {
+      $$('.it', wrap).filter(r => !r.dataset.pid && !($('.acin', r)?.value || '').trim()).forEach(r => r.remove());
+      lista.forEach(it => {
+        const ja = $$('.it', wrap).find(r => r.dataset.pid === it.produtoId);
+        if (ja) { const q = $('[data-k=q]', ja); q.value = inNum(r3(num(q.value) + it.qtd)); q.dispatchEvent(new Event('input')); return; }
+        const row = addRow(it); row.dataset.auto = '1';
+      });
+      if (!$('.it', wrap)) addRow({});
+      onChange && onChange();
+    }
   };
 }
 
@@ -1036,11 +1049,50 @@ function descrevePag(c) {
   return nome + parc + (p.cartao && (p.forma === 'credito' || p.forma === 'debito') ? ' · ' + p.cartao : '');
 }
 const cartoesUsados = () => [...new Map([...state.compras].sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0)).map(c => c.pagamento?.cartao).filter(Boolean).map(n => [n.toLowerCase(), n])).values()].slice(0, 8);
+// acha o mercado pelo nome, mesmo escrito diferente ("joca" acha "Depósito de bebidas JOCA")
+function acharMercado(texto) {
+  const t = normaliz2(texto); if (t.length < 3) return null;
+  const { nomesLoc } = tabelaPrecos(); const ks = Object.keys(nomesLoc);
+  const exato = ks.find(k => normaliz2(k) === t); if (exato) return nomesLoc[exato];
+  // parecido: só aceita se servir para UM mercado (ex.: "Atacadão" com duas lojas Atacadão não adivinha)
+  const parecidos = ks.filter(k => { const n = normaliz2(k); return n.includes(t) || (n.length >= 3 && t.includes(n)); });
+  return parecidos.length === 1 ? nomesLoc[parecidos[0]] : null;
+}
+// itens com preço num mercado
+function itensDoMercado(local) {
+  const m = acharMercado(local); if (!m) return [];
+  const k = m.toLowerCase(), { T } = tabelaPrecos();
+  return Object.keys(T).filter(pid => T[pid][k] && prod(pid)).map(pid => ({ p: prod(pid), ...T[pid][k] })).sort((a, b) => byNome(a.p, b.p));
+}
 // preço conhecido do item num mercado (anotado ou pago)
 function precoNoLocal(pid, local) {
   if (!pid || !local) return null;
-  const x = tabelaPrecos().T[pid]?.[local.trim().toLowerCase()];
+  const m = acharMercado(local); if (!m) return null;
+  const x = tabelaPrecos().T[pid]?.[m.toLowerCase()];
   return x ? { valor: x.valor, fonte: x.fonte, data: x.data } : null;
+}
+// marca vários itens do mercado de uma vez, com a quantidade de cada
+function escolherItensMercado(local, onAdd) {
+  const mercado = acharMercado(local), L = itensDoMercado(local);
+  openSheet('🏪 ' + mercado, `
+    <p class="small muted" style="margin-top:-6px">Coloque a quantidade só no que você comprou. O preço já vem da lista do mercado (dá para mudar depois).</p>
+    <input class="search" id="imBusca" placeholder="Buscar item… (${L.length} itens)">
+    <div class="imlist">${L.map(x => `<div class="imr" data-pid="${x.p.id}" data-nome="${esc(normaliz2(x.p.nome))}"><div class="m"><b>${esc(x.p.nome)}</b><div class="small muted">${brl(x.valor)} por ${esc(x.p.unidade)} · ${fmtD(x.data)}</div></div>
+      <div class="stp"><button type="button" data-d="-1" aria-label="Menos">−</button><input inputmode="decimal" placeholder="0"><button type="button" data-d="1" aria-label="Mais">+</button></div></div>`).join('')}</div>
+    <div class="sfoot"><span class="small muted" id="imInfo">Nenhum item marcado</span><button class="btn big" id="imOk" disabled>Adicionar</button></div>`, (el, sh) => {
+    const precoDe = pid => L.find(x => x.p.id === pid).valor;
+    const marcados = () => $$('.imr', el).map(r => ({ r, q: num($('input', r).value) })).filter(x => x.q > 0);
+    const info = () => { const M = marcados(), t = M.reduce((s2, x) => s2 + x.q * precoDe(x.r.dataset.pid), 0);
+      $('#imInfo', el).innerHTML = M.length ? `${M.length} item(ns) · <b>${brl(t)}</b>` : 'Nenhum item marcado'; $('#imOk', el).disabled = !M.length;
+      $('#imOk', el).textContent = M.length ? `Adicionar ${M.length} item(ns)` : 'Adicionar';
+      $$('.imr', el).forEach(r => r.classList.toggle('on', num($('input', r).value) > 0)); };
+    $$('.imr', el).forEach(r => {
+      const i = $('input', r); i.oninput = info;
+      $$('[data-d]', r).forEach(b => b.onclick = () => { i.value = inNum(Math.max(0, r3(num(i.value) + +b.dataset.d))) || ''; info(); });
+    });
+    $('#imBusca', el).oninput = e => { const t = normaliz2(e.target.value); $$('.imr', el).forEach(r => r.hidden = !!t && !r.dataset.nome.includes(t)); };
+    $('#imOk', el).onclick = () => { const M = marcados(); onAdd(M.map(x => { const p = prod(x.r.dataset.pid); return { produtoId: p.id, nome: p.nome, qtd: r3(x.q), valorUnit: precoDe(p.id) }; })); sh.close(); toast(M.length + ' item(ns) adicionados ✔'); };
+  });
 }
 function formCompra(c, pre) {
   const novo = !c; c = c || { data: hoje(), local: pre?.local || '', itens: pre?.itens || [] };
@@ -1050,7 +1102,9 @@ function formCompra(c, pre) {
       <label class="f">Onde comprou?<input name="local" value="${esc(c.local)}" placeholder="Ex.: Atacadão, Assaí, mercado do bairro" autocomplete="off"></label>
       ${recentes.length ? `<div class="chips mini">${recentes.map(l => `<button type="button" class="chip" data-loc="${esc(l)}">${esc(l)}</button>`).join('')}</div>` : ''}
       <label class="f inline">Data da compra <input type="date" name="data" value="${esc(c.data)}" required></label>
-      <h3>O que comprou</h3><div id="itens"></div>
+      <h3>O que comprou</h3>
+      <button type="button" class="btn sec sm" id="itensMerc" hidden style="margin:-2px 0 10px"></button>
+      <div id="itens"></div>
       <h3>Como pagou</h3>
       <div class="chips mini" id="pgForma">${FORMAS_PAG.map(([k, l]) => `<button type="button" class="chip ${c.pagamento?.forma === k ? 'on' : ''}" data-pg="${k}">${l}</button>`).join('')}</div>
       <div id="pgCartao" ${['credito', 'debito'].includes(c.pagamento?.forma) ? '' : 'hidden'}>
@@ -1076,13 +1130,17 @@ function formCompra(c, pre) {
     f.parcelas.onchange = valParc;
     const tot = () => { $('#tot', el).textContent = brl(ed.read().reduce((s, i) => s + i.qtd * i.valorUnit, 0)); valParc(); };
     const ed = itemsEditor($('#itens', el), c.itens, 'compra', tot, { getLocal: () => f.local.value });
-    f.local.addEventListener('change', () => ed.reprecificar()); tot();
+    const btMerc = () => { const L = itensDoMercado(f.local.value), b = $('#itensMerc', el); b.hidden = !L.length; if (L.length) b.innerHTML = `🏪 Escolher da lista do ${esc(acharMercado(f.local.value))} <span class="muted">(${L.length} itens)</span>`; };
+    f.local.addEventListener('change', () => { ed.reprecificar(); btMerc(); });
+    f.local.addEventListener('input', btMerc); btMerc();
+    $('#itensMerc', el).onclick = () => escolherItensMercado(f.local.value, lista => { ed.adicionar(lista); tot(); }); tot();
     if (novo) setTimeout(() => (recentes.length ? $('.acin', el) : f.local).focus(), 80);
     f.onsubmit = e => {
       e.preventDefault();
       if (ed.semItem()) return toast('Toque no nome do item na lista (ou em "Cadastrar") para confirmar');
       const itens = ed.read(); if (!itens.length) return toast('Adicione pelo menos um item com quantidade');
       const nova = { data: f.data.value, local: f.local.value.trim(), itens, total: r2(itens.reduce((s, i) => s + i.qtd * i.valorUnit, 0)), obs: f.obs.value.trim(), criadoEm: c.criadoEm || Date.now(), por: c.por || nomeUsuario() };
+      nova.local = acharMercado(nova.local) || nova.local;   // "joca" vira "Depósito de bebidas JOCA"
       nova.pagamento = forma ? { forma, cartao: ['credito', 'debito'].includes(forma) ? f.cartao.value.trim() : '', parcelas: forma === 'credito' ? (+f.parcelas.value || 1) : 1 } : null;
       salvarCompra(novo ? null : c, nova); sh.close(); toast('Compra salva ✔ Estoque atualizado');
     };

@@ -1,6 +1,5 @@
-• Mercados agora fica na barra de baixo do celular, junto com Início, Estoque, Compras, Eventos e Orçamento
-• Sabores de drinks: abra um drink (ex.: Caipirinha de limão) e toque em "Criar sabores". Escolha as frutas (morango, maracujá, kiwi…) e o app cria um drink para cada sabor com a mesma receita
-• Duplicar drink: copia a receita para você mudar o que quiser
-• Compra em bandeja, pacote ou fardo e uso por unidade: diga quantas vêm em cada (ex.: bandeja com 20 morangos) e use "4 unidades" nos drinks e no gasto rápido
-• O estoque mostra também a conta em unidades (ex.: 2 bandejas ≈ 40 un)
-• Compras e Mercados se conversam: o preço anotado no mercado entra sozinho na compra
+• Compras: escolheu o mercado, aparece "Escolher da lista do mercado" com TODOS os itens dele. É só colocar a quantidade no que comprou e adicionar tudo de uma vez
+• A busca de itens na compra mostra todos os itens com preço naquele mercado (antes parava em 12)
+• Não precisa escrever o nome inteiro do mercado: "joca" já acha o "Depósito de bebidas JOCA"
+• Mercados agora fica na barra de baixo do celular
+• Sabores de drinks e compra em bandeja com uso por unidade
