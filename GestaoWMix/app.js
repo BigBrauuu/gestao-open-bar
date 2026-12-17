@@ -23,7 +23,12 @@ const hoje = () => { const d = new Date(); return new Date(d.getTime() - d.getTi
 const fmtD = s => s ? s.split('-').reverse().join('/') : '—';
 const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 const fmtMes = k => { const [y, m] = k.split('-'); return MESES[+m - 1] + '/' + y.slice(2); };
-const UNIDADES = ['garrafa', 'lata', 'un', 'pacote', 'caixa', 'saco', 'kg', 'L'];
+const UNIDADES = ['garrafa', 'lata', 'un', 'pacote', 'bandeja', 'caixa', 'saco', 'fardo', 'kg', 'L'];
+// unidades de embalagem: compra o pacote/bandeja/fardo, mas usa por unidade
+const EMBALAGENS = ['pacote', 'bandeja', 'caixa', 'saco', 'fardo'];
+const ehEmbalagem = u => EMBALAGENS.includes(u);
+// "2 bandeja (≈ 40 un)"
+const qtdTxt = p => `${fmtN(p.estoque)} ${esc(p.unidade)}${p.porEmbalagem > 0 && ehEmbalagem(p.unidade) ? ` <span class="muted small">(≈ ${fmtN((p.estoque || 0) * p.porEmbalagem)} un)</span>` : ''}`;
 const discreta = u => !['kg', 'L'].includes(u);
 const arred = (q, u) => discreta(u) ? Math.ceil(q - 1e-9) : Math.ceil(q * 10 - 1e-9) / 10;
 
@@ -558,7 +563,8 @@ window.addEventListener('offline', () => { if (state.mode === 'cloud') { state.o
 
 function render() {
   pendingRender = false;
-  $$('#tabs a, #side a[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+  const tabAtiva = tab === 'precos' ? 'mercados' : tab;   // "Comparar preços" fica dentro de Mercados
+  $$('#tabs a, #side a[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tabAtiva));
   const telaConta = state.mode === 'cloud' && (!state.user || state.acesso !== 'ok');
   document.body.classList.toggle('auth-mode', telaConta && state.ready);
   if (state.mode === 'cloud' && state.ready && !state.user) return renderLogin();
@@ -782,13 +788,13 @@ function vEstoque() {
     const tabelaPC = () => `${cab}<div class="tbl"><table class="t big"><thead><tr><th>Item</th><th>Tipo</th><th>Em estoque</th><th>Custo por unidade</th><th>Valor em estoque</th><th>Situação</th></tr></thead><tbody>${P.map(p => {
       const baixo = temEstoque(p) && (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo;
       return `<tr class="click" data-prod="${p.id}"><td><b>${esc(p.nome)}</b></td><td><span class="tag ${p.categoria === 'bebida' ? 'beb' : 'comp'}">${p.categoria === 'bebida' ? 'Bebida' : 'Componente'}</span></td>
-        <td data-v="${p.estoque || 0}"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}</td><td data-v="${p.custoMedio || 0}">${p.custoMedio ? brl(p.custoMedio) : '<span class="muted">sem custo</span>'}</td>
+        <td data-v="${p.estoque || 0}"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}${p.porEmbalagem > 0 && ehEmbalagem(p.unidade) ? ` <span class="muted small">(≈ ${fmtN((p.estoque || 0) * p.porEmbalagem)} un)</span>` : ''}</td><td data-v="${p.custoMedio || 0}">${p.custoMedio ? brl(p.custoMedio) : '<span class="muted">sem custo</span>'}</td>
         <td data-v="${Math.max(0, p.estoque || 0) * (p.custoMedio || 0)}">${brl(Math.max(0, p.estoque || 0) * (p.custoMedio || 0))}</td><td>${baixo ? '<span class="tag low">acabando</span>' : (temEstoque(p) ? '<span class="tag ok">ok</span>' : '<span class="tag low">acabou</span>')}</td></tr>`;
     }).join('')}</tbody></table></div>`;
     $('#lista').innerHTML = P.length && ehPC() ? tabelaPC() : P.length ? `${cab}<div class="list">${P.map(p => {
       const baixo = temEstoque(p) && (p.minimo || 0) > 0 && (p.estoque || 0) <= p.minimo;
       return `<div class="row" data-prod="${p.id}"><div class="main"><div class="t">${esc(p.nome)}</div><div class="d"><span class="tag ${p.categoria === 'bebida' ? 'beb' : 'comp'}">${p.categoria === 'bebida' ? 'Bebida' : 'Componente'}</span> ${p.custoMedio ? brl(p.custoMedio) + '/' + esc(p.unidade) : 'sem custo'}</div></div>
-      <div class="r"><div class="num"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}</div>${baixo ? '<span class="tag low">acabando</span>' : (temEstoque(p) ? `<div class="d">${brl(Math.max(0, p.estoque || 0) * (p.custoMedio || 0))}</div>` : '<span class="tag low">acabou</span>')}</div></div>`;
+      <div class="r"><div class="num"><b class="${(p.estoque || 0) < 0 ? 'neg' : ''}">${fmtN(p.estoque)}</b> ${esc(p.unidade)}</div>${p.porEmbalagem > 0 && ehEmbalagem(p.unidade) ? `<div class="d">≈ ${fmtN((p.estoque || 0) * p.porEmbalagem)} un</div>` : ''}${baixo ? '<span class="tag low">acabando</span>' : (temEstoque(p) ? `<div class="d">${brl(Math.max(0, p.estoque || 0) * (p.custoMedio || 0))}</div>` : '<span class="tag low">acabou</span>')}</div></div>`;
     }).join('')}</div>` : (state.produtos.length
       ? `<div class="card empty">${filtroEst === 'baixo' ? 'Nenhum item acabando. 👍<br><span class="small">Para receber esse aviso, defina o "Avisar quando tiver" no cadastro do item.</span>' : (buscaEst ? 'Nenhum item encontrado' : `<div style="font-size:36px">📦</div><b>Nada em estoque agora</b><p class="small">Quando você <b>registra uma compra</b>, os itens aparecem aqui.${zerados.length ? `<br>${zerados.length} item(ns) acabaram: veja em <b>Acabaram</b>.` : ''}</p>`)}</div>`
       : `<div class="card empty"><div style="font-size:36px">📦</div><b>O estoque está vazio</b><p class="small">Quando você <b>registra uma compra</b>, os itens entram aqui sozinhos.<br>Também dá para cadastrar em <b>＋ Item</b>.</p></div>`);
@@ -820,7 +826,7 @@ function formProduto(p, onSaved, nomeInicial) {
       <div class="f">Tipo<div class="seg sm" id="segCat"><button type="button" data-c="bebida" class="${p.categoria === 'bebida' ? 'on' : ''}">🍾 Bebida</button><button type="button" data-c="componente" class="${p.categoria === 'componente' ? 'on' : ''}">🧊 Componente</button></div><span class="hint">Componente = gelo, copos, frutas, guardanapos, canudos…</span></div>
       <div class="two"><label class="f">Como é contado<select name="unidade">${UNIDADES.map(u => `<option ${p.unidade === u ? 'selected' : ''}>${u}</option>`).join('')}</select></label>
       <label class="f" id="lvol">Volume de cada (ml)<input name="volumeMl" inputmode="numeric" value="${inNum(p.volumeMl)}" placeholder="Ex.: 1000"></label>
-      <label class="f" id="lemb">Quantos vêm em cada?<input name="porEmbalagem" inputmode="numeric" value="${inNum(p.porEmbalagem)}" placeholder="Ex.: 50 copos"><span class="hint">Pacote de 50 copos → 50. Assim dá para anotar "20 copos".</span></label></div>
+      <label class="f" id="lemb"><span id="lembT">Quantas unidades vêm em cada?</span><input name="porEmbalagem" inputmode="decimal" value="${inNum(p.porEmbalagem)}" placeholder="Ex.: 20"><span class="hint">Ex.: bandeja com 20 morangos → 20. Você compra por bandeja e usa por unidade nos drinks e no gasto rápido.</span></label></div>
       <div class="two"><label class="f">Quantidade em estoque<input name="estoque" inputmode="decimal" value="${inNum(p.estoque)}" placeholder="0"></label>
       <label class="f">Custo por unidade (R$)<input name="custoMedio" inputmode="decimal" value="${inNum(p.custoMedio)}" placeholder="0,00"></label></div>
       <label class="f">Avisar quando tiver (estoque mínimo)<input name="minimo" inputmode="decimal" value="${inNum(p.minimo)}" placeholder="0 = não avisar">
@@ -831,7 +837,13 @@ function formProduto(p, onSaved, nomeInicial) {
       <div class="btns"><button class="btn" style="flex:1">Salvar</button>${novo ? '' : '<button type="button" class="btn danger" id="del">Excluir</button>'}</div>
     </form>`, (el, sh) => {
     const f = $('#fp', el); let cat = p.categoria;
-    const tv = () => { $('#lvol', el).style.display = cat === 'bebida' ? '' : 'none'; $('#lemb', el).style.display = cat === 'bebida' ? 'none' : ''; };
+    const tv = () => {
+      const emb = ehEmbalagem(f.unidade.value);
+      $('#lvol', el).style.display = cat === 'bebida' && !emb ? '' : 'none';
+      $('#lemb', el).style.display = emb || (cat === 'componente' && f.porEmbalagem.value) ? '' : 'none';
+      $('#lembT', el).textContent = emb ? `Quantas unidades vêm em 1 ${f.unidade.value}?` : 'Quantas unidades vêm em cada?';
+    };
+    f.unidade.addEventListener('change', tv);
     $$('#segCat button', el).forEach(b => b.onclick = () => {
       cat = b.dataset.c; $$('#segCat button', el).forEach(x => x.classList.toggle('on', x === b));
       if (novo) f.unidade.value = cat === 'bebida' ? 'garrafa' : 'un';
@@ -840,7 +852,7 @@ function formProduto(p, onSaved, nomeInicial) {
     if (novo && !p.nome) setTimeout(() => f.nome.focus(), 50);
     f.onsubmit = e => {
       e.preventDefault();
-      const d = { nome: f.nome.value.trim(), categoria: cat, unidade: f.unidade.value, volumeMl: cat === 'bebida' ? num(f.volumeMl.value) : 0, porEmbalagem: cat === 'bebida' ? 0 : num(f.porEmbalagem.value), estoque: num(f.estoque.value), minimo: num(f.minimo.value), custoMedio: num(f.custoMedio.value) };
+      const d = { nome: f.nome.value.trim(), categoria: cat, unidade: f.unidade.value, volumeMl: cat === 'bebida' && !ehEmbalagem(f.unidade.value) ? num(f.volumeMl.value) : 0, porEmbalagem: ehEmbalagem(f.unidade.value) || cat === 'componente' ? num(f.porEmbalagem.value) : 0, estoque: num(f.estoque.value), minimo: num(f.minimo.value), custoMedio: num(f.custoMedio.value) };
       if (!d.nome) return;
       let id;
       if (novo) { id = store.add('produtos', { ...d, criadoEm: Date.now() }); registrar('Cadastrou item', `${d.nome} · ${fmtN(d.estoque)} ${d.unidade}`); }
@@ -870,7 +882,7 @@ function formProduto(p, onSaved, nomeInicial) {
 
 // ---------------------------------------------------------------- editor de itens (compra / evento)
 // Campo de busca: digite o nome, escolha da lista ou cadastre um item novo ali mesmo.
-function itemsEditor(box, itens, mode, onChange) {
+function itemsEditor(box, itens, mode, onChange, opts = {}) {
   box.innerHTML = `<div class="items"></div><button type="button" class="addrow" data-add>＋ Adicionar item</button>`;
   const wrap = $('.items', box);
   const nomeDe = it => prod(it.produtoId)?.nome || it.nome || '';
@@ -878,6 +890,7 @@ function itemsEditor(box, itens, mode, onChange) {
     <div class="it" data-pid="${esc(it.produtoId || '')}" data-cu="${it.custoUnit ?? ''}" data-orig="${esc(it.produtoId || '')}" data-nome="${esc(it.nome || '')}">
       <div class="ac"><input class="acin" placeholder="Qual item? (ex.: Vodka, Gelo)" value="${esc(nomeDe(it))}" autocomplete="off" enterkeyhint="next"><div class="acl" hidden></div></div>
       <div class="novo" hidden></div>
+      <div class="pdica small" hidden></div>
       <div class="g ${mode === 'compra' ? 'cp' : 'ev'}">
         <div><small>Quantidade <span class="un"></span></small><div class="step"><button type="button" data-st="-1" aria-label="Menos">−</button><input data-k="q" inputmode="decimal" value="${inNum(it.qtd)}" placeholder="0"><button type="button" data-st="1" aria-label="Mais">+</button></div></div>
         ${mode === 'compra'
@@ -900,9 +913,19 @@ function itemsEditor(box, itens, mode, onChange) {
     const p = prod(id); if (!p) return;
     row.dataset.pid = id; $('.acin', row).value = p.nome; $('.novo', row).hidden = true; $('.acin', row).classList.remove('warn');
     const u = $('[data-k=u]', row), s = $('[data-k=s]', row), q = $('[data-k=q]', row);
-    if (u && !num(u.value)) { const v = p.ultimoPreco || p.custoMedio || 0; if (v) { u.value = inNum(v); s.value = inNum(r2(num(q.value) * v)); } }
+    if (u && (!num(u.value) || row.dataset.auto === '1')) {
+      const loc = opts.getLocal ? opts.getLocal() : '', pl = precoNoLocal(id, loc);
+      const v = pl ? pl.valor : (p.ultimoPreco || p.custoMedio || 0);
+      if (v) { u.value = inNum(v); s.value = inNum(r2(num(q.value) * v)); row.dataset.auto = '1'; }
+      mostraDica(row, pl, loc);
+    }
     atualiza(row);
     if (!num(q.value)) setTimeout(() => q.focus(), 30);
+  };
+  const mostraDica = (row, pl, loc) => {
+    const d = $('.pdica', row); if (!d) return;
+    if (pl) { d.hidden = false; d.innerHTML = `💲 Preço ${pl.fonte === 'anotado' ? 'anotado' : 'pago'} no ${esc(loc)} em ${fmtD(pl.data)}`; }
+    else d.hidden = true;
   };
   const novoInline = (row, nome) => {
     const box2 = $('.novo', row); box2.hidden = false;
@@ -910,11 +933,14 @@ function itemsEditor(box, itens, mode, onChange) {
     box2.innerHTML = `<div class="small" style="margin-bottom:6px">Item novo: <b>${esc(nome)}</b></div>
       <div class="seg sm"><button type="button" data-c="bebida" class="on">🍾 Bebida</button><button type="button" data-c="componente">🧊 Componente</button></div>
       <div class="g2"><select data-n="un">${UNIDADES.map(u => `<option ${u === 'garrafa' ? 'selected' : ''}>${u}</option>`).join('')}</select>
-      <input data-n="ml" inputmode="numeric" placeholder="ml de cada (ex.: 1000)"><button type="button" class="btn sm" data-n="ok">Criar</button></div>`;
-    $$('[data-c]', box2).forEach(b => b.onclick = () => { cat = b.dataset.c; $$('[data-c]', box2).forEach(x => x.classList.toggle('on', x === b)); $('[data-n=un]', box2).value = cat === 'bebida' ? 'garrafa' : 'un'; $('[data-n=ml]', box2).style.visibility = cat === 'bebida' ? '' : 'hidden'; });
+      <input data-n="ml" inputmode="numeric" placeholder="ml de cada (ex.: 1000)"><input data-n="emb" inputmode="decimal" placeholder="Quantas un vêm? (ex.: 20)" hidden><button type="button" class="btn sm" data-n="ok">Criar</button></div>`;
+    const ajustaEmb = () => { const emb = ehEmbalagem($('[data-n=un]', box2).value); $('[data-n=emb]', box2).hidden = !emb; $('[data-n=ml]', box2).hidden = emb; if (emb) $('[data-n=emb]', box2).placeholder = `Quantas un vêm em 1 ${$('[data-n=un]', box2).value}?`; };
+    $('[data-n=un]', box2).onchange = ajustaEmb;
+    $$('[data-c]', box2).forEach(b => b.onclick = () => { cat = b.dataset.c; $$('[data-c]', box2).forEach(x => x.classList.toggle('on', x === b)); $('[data-n=un]', box2).value = cat === 'bebida' ? 'garrafa' : 'un'; $('[data-n=ml]', box2).style.visibility = cat === 'bebida' ? '' : 'hidden'; ajustaEmb(); });
     $('[data-n=ok]', box2).onclick = () => {
       registrar('Cadastrou item', nome);
-      const id = store.add('produtos', { nome, categoria: cat, unidade: $('[data-n=un]', box2).value, volumeMl: cat === 'bebida' ? num($('[data-n=ml]', box2).value) : 0, estoque: 0, minimo: 0, custoMedio: 0, criadoEm: Date.now() });
+      const unSel = $('[data-n=un]', box2).value, emb = ehEmbalagem(unSel);
+      const id = store.add('produtos', { nome, categoria: cat, unidade: unSel, volumeMl: cat === 'bebida' && !emb ? num($('[data-n=ml]', box2).value) : 0, porEmbalagem: emb ? num($('[data-n=emb]', box2).value) : 0, estoque: 0, minimo: 0, custoMedio: 0, criadoEm: Date.now() });
       toast('"' + nome + '" cadastrado no estoque');
       escolher(row, id);
     };
@@ -922,10 +948,13 @@ function itemsEditor(box, itens, mode, onChange) {
   const bind = row => {
     const inp = $('.acin', row), list = $('.acl', row);
     const mostra = () => {
-      const q = inp.value.trim().toLowerCase();
-      const P = [...state.produtos].sort(byNome).filter(p => !q || p.nome.toLowerCase().includes(q)).slice(0, 7);
+      const q = inp.value.trim().toLowerCase(), qn = normaliz2(q);
+      // na compra: os itens com preço no mercado digitado aparecem primeiro, com o preço
+      const loc = mode === 'compra' && opts.getLocal ? opts.getLocal().trim() : '';
+      const noLoc = id => loc ? precoNoLocal(id, loc) : null;
+      const P = [...state.produtos].filter(p => !q || normaliz2(p.nome).includes(qn)).sort((a, b) => (noLoc(b.id) ? 1 : 0) - (noLoc(a.id) ? 1 : 0) || byNome(a, b)).slice(0, loc ? 12 : 7);
       const exato = state.produtos.some(p => p.nome.toLowerCase() === q);
-      list.innerHTML = P.map(p => `<button type="button" data-p="${p.id}"><span>${esc(p.nome)}</span><small>${p.categoria === 'bebida' ? 'Bebida' : 'Componente'} · tem ${fmtN(p.estoque)} ${esc(p.unidade)}</small></button>`).join('')
+      list.innerHTML = (loc && P.some(p => noLoc(p.id)) && !q ? `<div class="small muted" style="padding:6px 10px">Com preço no ${esc(loc)}:</div>` : '') + P.map(p => { const pl = noLoc(p.id); return `<button type="button" data-p="${p.id}"><span>${esc(p.nome)}</span><small>${pl ? `💲 ${brl(pl.valor)} no ${esc(loc)} · ` : ''}${p.categoria === 'bebida' ? 'Bebida' : 'Componente'} · tem ${fmtN(p.estoque)} ${esc(p.unidade)}</small></button>`; }).join('')
         + (q && !exato ? `<button type="button" data-new="1" class="new">➕ Cadastrar “${esc(inp.value.trim())}”</button>` : '')
         + (!q && !P.length ? '<div class="small muted" style="padding:10px">Digite o nome do item para cadastrar.</div>' : '');
       list.hidden = !list.innerHTML;
@@ -941,8 +970,8 @@ function itemsEditor(box, itens, mode, onChange) {
     $$('[data-st]', row).forEach(b => b.onclick = () => { q.value = inNum(Math.max(0, num(q.value) + Number(b.dataset.st))) || '0'; q.dispatchEvent(new Event('input')); });
     if (mode === 'compra') {
       q.oninput = () => { s.value = inNum(r2(num(q.value) * num(u.value))); atualiza(row); };
-      u.oninput = () => { s.value = inNum(r2(num(q.value) * num(u.value))); atualiza(row); };
-      s.oninput = () => { const qq = num(q.value); if (qq) u.value = inNum(r3(num(s.value) / qq)); atualiza(row); };
+      u.oninput = () => { row.dataset.auto = '0'; $('.pdica', row).hidden = true; s.value = inNum(r2(num(q.value) * num(u.value))); atualiza(row); };
+      s.oninput = () => { row.dataset.auto = '0'; $('.pdica', row).hidden = true; const qq = num(q.value); if (qq) u.value = inNum(r3(num(s.value) / qq)); atualiza(row); };
     } else q.oninput = () => atualiza(row);
     $('.rm', row).onclick = () => { row.remove(); if (!$('.it', wrap)) addRow({}); onChange && onChange(); };
     atualiza(row, true);
@@ -951,6 +980,12 @@ function itemsEditor(box, itens, mode, onChange) {
   (itens.length ? itens : [{}]).forEach(addRow);
   $('[data-add]', box).onclick = () => { $('.acin', addRow({})).focus(); };
   return {
+    // trocou o mercado: atualiza os preços que o app preencheu sozinho
+    reprecificar() {
+      const loc = opts.getLocal ? opts.getLocal() : '';
+      $$('.it', wrap).forEach(row => { if (row.dataset.pid && row.dataset.auto !== '0') { const pl = precoNoLocal(row.dataset.pid, loc), u = $('[data-k=u]', row), s = $('[data-k=s]', row), q = $('[data-k=q]', row); if (pl && u) { u.value = inNum(pl.valor); s.value = inNum(r2(num(q.value) * pl.valor)); row.dataset.auto = '1'; } mostraDica(row, pl, loc); } });
+      onChange && onChange();
+    },
     // linhas com texto digitado mas sem item escolhido
     semItem() { const r = $$('.it', wrap).filter(row => !row.dataset.pid && $('.acin', row).value.trim()); r.forEach(row => $('.acin', row).classList.add('warn')); return r.length; },
     read() {
@@ -1001,9 +1036,15 @@ function descrevePag(c) {
   return nome + parc + (p.cartao && (p.forma === 'credito' || p.forma === 'debito') ? ' · ' + p.cartao : '');
 }
 const cartoesUsados = () => [...new Map([...state.compras].sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0)).map(c => c.pagamento?.cartao).filter(Boolean).map(n => [n.toLowerCase(), n])).values()].slice(0, 8);
-function formCompra(c) {
-  const novo = !c; c = c || { data: hoje(), local: '', itens: [] };
-  const recentes = [...new Map([...state.compras].sort((a, b) => (b.criadoEm || 0) - (a.criadoEm || 0)).filter(x => x.local).map(x => [x.local.toLowerCase(), x.local])).values()].slice(0, 6);
+// preço conhecido do item num mercado (anotado ou pago)
+function precoNoLocal(pid, local) {
+  if (!pid || !local) return null;
+  const x = tabelaPrecos().T[pid]?.[local.trim().toLowerCase()];
+  return x ? { valor: x.valor, fonte: x.fonte, data: x.data } : null;
+}
+function formCompra(c, pre) {
+  const novo = !c; c = c || { data: hoje(), local: pre?.local || '', itens: pre?.itens || [] };
+  const recentes = locaisConhecidos().slice(0, 6);
   openSheet(novo ? 'Nova compra' : 'Editar compra', `
     <form id="fc">
       <label class="f">Onde comprou?<input name="local" value="${esc(c.local)}" placeholder="Ex.: Atacadão, Assaí, mercado do bairro" autocomplete="off"></label>
@@ -1023,7 +1064,7 @@ function formCompra(c) {
       <div class="sfoot"><div><small class="muted">Total da compra</small><div id="tot" class="num"></div></div><button class="btn big">Salvar compra</button></div>
     </form>`, (el, sh) => {
     const f = $('#fc', el);
-    $$('[data-loc]', el).forEach(b => b.onclick = () => { f.local.value = b.dataset.loc; $$('[data-loc]', el).forEach(x => x.classList.toggle('on', x === b)); });
+    $$('[data-loc]', el).forEach(b => b.onclick = () => { f.local.value = b.dataset.loc; f.local.dispatchEvent(new Event('change')); $$('[data-loc]', el).forEach(x => x.classList.toggle('on', x === b)); });
     let forma = c.pagamento?.forma || '';
     const valParc = () => { const t = ed ? ed.read().reduce((s, i) => s + i.qtd * i.valorUnit, 0) : 0; const n = +f.parcelas.value || 1; $('#pgValParc', el).textContent = forma === 'credito' && n > 1 && t ? `${n}x de ${brl(t / n)}` : ''; };
     $$('[data-pg]', el).forEach(b => b.onclick = () => {
@@ -1034,7 +1075,8 @@ function formCompra(c) {
     $$('[data-cart]', el).forEach(b => b.onclick = () => { f.cartao.value = b.dataset.cart; });
     f.parcelas.onchange = valParc;
     const tot = () => { $('#tot', el).textContent = brl(ed.read().reduce((s, i) => s + i.qtd * i.valorUnit, 0)); valParc(); };
-    const ed = itemsEditor($('#itens', el), c.itens, 'compra', tot); tot();
+    const ed = itemsEditor($('#itens', el), c.itens, 'compra', tot, { getLocal: () => f.local.value });
+    f.local.addEventListener('change', () => ed.reprecificar()); tot();
     if (novo) setTimeout(() => (recentes.length ? $('.acin', el) : f.local).focus(), 80);
     f.onsubmit = e => {
       e.preventDefault();
@@ -1087,6 +1129,18 @@ function vEventos() {
 // Gasto rápido: valor + o quê + qual evento. Se não houver evento, cria um "a completar".
 // Gasto rápido = anotar O QUE saiu do estoque durante o evento e QUANTO (com unidade).
 // Ex.: 500 ml de vodka, 1 L, 20 copos, 1 embalagem de copos. Sai do estoque na hora.
+// pergunta uma vez quantas unidades vêm na embalagem (bandeja, pacote...) e guarda no item
+function perguntarEmbalagem(p, cb) {
+  openSheet('Quantas vêm?', `<form id="fem"><p style="margin-top:0">Quantas unidades vêm em <b>1 ${esc(p.unidade)}</b> de <b>${esc(p.nome)}</b>?</p>
+    <label class="f">Unidades por ${esc(p.unidade)}<input name="n" inputmode="decimal" placeholder="Ex.: 20" required></label>
+    <p class="small muted">Se varia, coloque a média. Dá para mudar depois no cadastro do item, no Estoque.</p>
+    <div class="sfoot"><span></span><button class="btn big">Salvar</button></div></form>`, (el, sh) => {
+    const f = $('#fem', el); setTimeout(() => f.n.focus(), 60);
+    f.onsubmit = e => { e.preventDefault(); const n = num(f.n.value); if (!(n > 0)) return toast('Digite quantas unidades vêm');
+      store.batch(() => { store.update('produtos', p.id, { porEmbalagem: n }); registrar('Alterou item', `${p.nome}: ${fmtN(n)} unidades por ${p.unidade}`); });
+      sh.close(); setTimeout(() => cb && cb(), 80); };
+  });
+}
 function unidadesDe(p) {
   if (!p) return [];
   const u = p.unidade || 'un';
@@ -1095,6 +1149,7 @@ function unidadesDe(p) {
   if (u === 'kg') ops.push({ id: 'g', nome: 'g', fator: 0.001 });
   if (u === 'L' && !(p.volumeMl > 0)) ops.push({ id: 'ml', nome: 'ml', fator: 0.001 });
   if (p.porEmbalagem > 0) ops.push({ id: 'uni', nome: 'unidade(s)', fator: 1 / p.porEmbalagem });
+  else if (ehEmbalagem(u)) ops.push({ id: 'uni?', nome: 'unidade(s)…', fator: 0 });   // ainda não sabe quantos vêm: pergunta na hora
   ops.push({ id: 'base', nome: u === 'un' ? 'unidade(s)' : u + (/[aeiou]$/.test(u) ? '(s)' : ''), fator: 1 });
   return ops;
 }
@@ -1142,9 +1197,11 @@ function gastoRapido(eventoFixo, onSaved) {
     const escolher = id => {
       const p = prod(id); if (!p) return;
       pid = id; inp.value = p.nome; list.hidden = true; inp.classList.remove('warn');
-      const ops = unidadesDe(p); uni = ops[0].id;
+      const ops = unidadesDe(p); uni = (ops.find(o => o.id !== 'uni?') || ops[0]).id;
       $('#gUni', el).innerHTML = ops.map(o => `<button type="button" class="chip ${o.id === uni ? 'on' : ''}" data-u="${o.id}">${esc(o.nome)}</button>`).join('');
-      $$('[data-u]', el).forEach(b => b.onclick = () => { uni = b.dataset.u; $$('[data-u]', el).forEach(x => x.classList.toggle('on', x === b)); prev(); });
+      $$('[data-u]', el).forEach(b => b.onclick = () => {
+        if (b.dataset.u === 'uni?') return perguntarEmbalagem(p, () => { escolher(id); uni = 'uni'; $$('[data-u]', el).forEach(x => x.classList.toggle('on', x.dataset.u === 'uni')); prev(); });
+        uni = b.dataset.u; $$('[data-u]', el).forEach(x => x.classList.toggle('on', x === b)); prev(); });
       $('#gQtdBox', el).hidden = false; sug(); prev();
       setTimeout(() => $('#gQtd', el).focus(), 30);
     };
@@ -1996,7 +2053,7 @@ function vMercados() {
   }
   app.innerHTML = `<h2>🏪 Mercados</h2>
     <p class="muted small" style="margin-top:-8px">Todos os preços que você anotou ou pagou, por mercado. O mais barato de cada item fica com ✅.</p>
-    <div class="acoes"><button class="btn sec sm" id="colarLista">📋 Colar lista de preços</button></div>
+    <div class="acoes"><button class="btn sec sm" id="colarLista">📋 Colar lista de preços</button>${mercSel ? `<button class="btn sec sm" id="comprarAqui">🛒 Registrar compra no ${esc(nomesLoc[mercSel] || '')}</button>` : ''}</div>
     ${todos.length ? `<input class="search" id="qMerc" placeholder="Buscar item ou mercado… (ex.: vodka, gelo, Atacadão)" value="${esc(buscaMerc)}">
     <div class="chips mini"><button class="chip ${!mercSel ? 'on' : ''}" data-ms="">Todos os mercados</button>${mercados.map(k => `<button class="chip ${mercSel === k ? 'on' : ''}" data-ms="${esc(k)}">${esc(nomesLoc[k])} <span class="muted">(${porLoc[k].itens.size})</span></button>`).join('')}</div>
     <div class="mbar"><label class="small muted">Ordenar por <select id="ordMerc">${ORDENS_MERC.map(([k, l]) => `<option value="${k}" ${ordemMerc === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -2012,6 +2069,7 @@ function vMercados() {
   const sr = $('#soRec'); if (sr) sr.onchange = () => { soRecente = sr.checked; render(); };
   $$('[data-pp]').forEach(r => r.onclick = () => { const [f, id] = r.dataset.pp.split('|'); if (f === 'anotado') formCotacao(state.cotacoes.find(x => x.id === id)); else { const c = state.compras.find(x => x.id === id); if (c) formCompra(c); } });
   $('#colarLista').onclick = () => colarListaPrecos();
+  const ca = $('#comprarAqui'); if (ca) ca.onclick = () => formCompra(null, { local: nomesLoc[mercSel] });
   $('#novoPrecoM').onclick = () => formCotacao(null, mercSel ? { local: nomesLoc[mercSel] } : null);
   bindCommon();
 }
@@ -2021,6 +2079,14 @@ const RE_PRECO_LINHA = /^\s*R\$\s*([\d.]+(?:,\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:c
 const RE_VOL = /(\d+(?:[.,]\d+)?)\s*(ml|m|l|lt|litros?)\b/i;   // "700m" também vale como ml
 const temVolume = s => RE_VOL.test(s) || /\b\d+\s*x\s*\d+/i.test(s);
 // tira o que o WhatsApp põe na frente ao copiar ("[15/12/2026 16:20] Pai: ", "15/12/2026 16:20 - Pai: ") e o *negrito*
+const RE_MERCADO = /\b(supermercado|mercado|hipermercado|minimercado|atacadao|atacadista|atacarejo|deposito|distribuidora|adega|emporio|loja|assai|carrefour|guanabara|prezunic|makro|tenda|mart)\b/;
+function infoLinha(bruta) {
+  const t = limpaLinhaZap(bruta);
+  // negrito do WhatsApp: *texto* (depois de tirar data/hora/nome da frente)
+  const semCab = String(bruta).replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim().replace(/^\[[^\]]{3,25}\]\s*[^:]{1,40}:\s*/, '').replace(/^\d{1,2}\/\d{1,2}\/\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*-\s*[^:]{1,40}:\s*/, '');
+  return { t, negrito: /^\*[^*]+\*$/.test(semCab) };
+}
+const ehCabecalhoMercado = li => !!li && !/^[-•*]\s*/.test(li.t) && !temVolume(li.t) && (li.negrito || RE_MERCADO.test(normaliz2(li.t)));
 function limpaLinhaZap(l) {
   l = String(l).replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/\s+/g, ' ').trim();
   l = l.replace(/^\[\d{1,2}[:/.]\d{1,2}(?:[:/.]\d{1,4})?(?:,?\s*\d{1,2}[:/.]\d{1,2}(?:[:/.]\d{2,4})?)?\]\s*[^:]{1,40}:\s*/, '');
@@ -2030,19 +2096,23 @@ function limpaLinhaZap(l) {
   return l;
 }
 function lerListaPrecos(texto) {
-  const linhas = String(texto || '').replace(/\r/g, '').split('\n').map(limpaLinhaZap).filter(Boolean);
+  const linhas = String(texto || '').replace(/\r/g, '').split('\n').map(infoLinha).filter(li => li.t);
   const blocos = []; let atual = [];
-  linhas.forEach(l => {
-    const m = RE_PRECO_LINHA.exec(l);
-    if (m) { blocos.push({ linhas: atual, preco: num(m[1].includes(',') ? m[1] : m[1]) }); atual = []; }
-    else atual.push(l);
+  linhas.forEach(li => {
+    const m = RE_PRECO_LINHA.exec(li.t);
+    if (m) { blocos.push({ linhas: atual, preco: num(m[1]) }); atual = []; }
+    else atual.push(li);
   });
-  let mercado = '';
+  let mercado = '', mercadoAtual = '';
   const itens = [];
   blocos.forEach((b, bi) => {
-    let L = [...b.linhas];
-    // primeiro bloco: o que vem antes do primeiro "- " é o nome do mercado
-    if (bi === 0) { const iDash = L.findIndex(l => /^[-•*]\s*/.test(l)); if (iDash > 0) { mercado = L.slice(0, iDash).join(' '); L = L.slice(iDash); } }
+    let LI = [...b.linhas];
+    // cabeçalho de mercado no começo do bloco (em negrito ou com "Supermercado", "Depósito"...)
+    // com itens em "- ": tudo antes do primeiro "- " é o nome do mercado (no começo da lista ou depois de um cabeçalho)
+    const iDash = LI.findIndex(li => /^[-•*]\s*/.test(li.t));
+    if (iDash > 0 && (bi === 0 || ehCabecalhoMercado(LI[0]))) { mercadoAtual = LI.slice(0, iDash).map(li => li.t).join(' '); mercado ||= mercadoAtual; LI = LI.slice(iDash); }
+    else while (LI.length > 1 && ehCabecalhoMercado(LI[0])) { mercadoAtual = LI[0].t; mercado ||= mercadoAtual; LI = LI.slice(1); }
+    let L = LI.map(li => li.t);
     if (!L.length || !(b.preco > 0)) return;
     const limpa = l => l.replace(/^[-•*]\s*/, '').trim();
     let nome, resto;
@@ -2061,7 +2131,8 @@ function lerListaPrecos(texto) {
     const fardo = /fardo|\b\d+\s*x\s*\d+/i.test(nome + ' ' + obs);
     if (vm && !fardo) { const v = num(vm[1]); volumeMl = /^m/i.test(vm[2]) ? v : Math.round(v * 1000); }
     const componente = /\b(agua|xarope|refri|refrigerante|gelo|copo|suco|tonica|soda|energetico|guardanapo|canudo|limao|acucar|xarope)\b/.test(normaliz2(nome));
-    itens.push({ nome: nome.charAt(0).toUpperCase() + nome.slice(1), preco: r2(b.preco), obs, volumeMl, categoria: componente ? 'componente' : 'bebida', unidade: fardo ? 'fardo' : 'garrafa' });
+    const mx = /\b(\d+)\s*x\s*\d+/i.exec(nome + ' ' + obs);
+    itens.push({ nome: nome.charAt(0).toUpperCase() + nome.slice(1), preco: r2(b.preco), obs, volumeMl, categoria: componente ? 'componente' : 'bebida', unidade: fardo ? 'fardo' : 'garrafa', porEmbalagem: fardo && mx ? +mx[1] : 0, mercado: mercadoAtual });
   });
   return { mercado, itens };
 }
@@ -2094,7 +2165,8 @@ function colarListaPrecos(textoInicial) {
       dados = lerListaPrecos($('#clTxt', el).value);
       if (!dados.itens.length) { $('#clPrev', el).innerHTML = '<div class="note">❗ Não achei nenhum preço. Confira se cada preço está numa linha sozinho, tipo <b>R$ 33,00</b>.</div>'; $('#clFoot', el).hidden = true; return; }
       $('#clPrev', el).innerHTML = `
-        <label class="f" style="margin-top:12px">Mercado / loja<input id="clMerc" value="${esc(dados.mercado)}" placeholder="Onde são esses preços?"></label>
+        ${new Set(dados.itens.map(i => i.mercado)).size > 1 ? `<div class="note" style="margin-top:12px">Essa lista tem preços de <b>${new Set(dados.itens.map(i => i.mercado).filter(Boolean)).size} mercados</b>. Cada item mostra de qual mercado é: confira embaixo.</div><input type="hidden" id="clMerc" value="${esc(dados.mercado)}">`
+          : `<label class="f" style="margin-top:12px">Mercado / loja<input id="clMerc" value="${esc(dados.mercado)}" placeholder="Onde são esses preços?"></label>`}
         <div class="two"><label class="f">Data dos preços<input type="date" id="clData" value="${hoje()}"></label><div></div></div>
         <h3>Confira os ${dados.itens.length} itens</h3>
         <p class="small muted" style="margin:-4px 2px 8px">Se o item já existir no estoque, escolha ele na lista para não repetir. Desmarque o que não quiser salvar.</p>
@@ -2102,6 +2174,7 @@ function colarListaPrecos(textoInicial) {
           <input type="checkbox" checked aria-label="Salvar">
           <div class="cm"><input class="cn" value="${esc(it.nome)}">
             <select class="cp">${opcoesProd(ex?.id)}</select>
+            ${new Set(dados.itens.map(i => i.mercado)).size > 1 ? `<input class="cmk" value="${esc(it.mercado)}" placeholder="Mercado">` : ''}
             ${it.obs ? `<div class="small muted">${esc(it.obs)}</div>` : ''}</div>
           <div class="cv"><input class="cpr" inputmode="decimal" value="${it.preco.toFixed(2).replace('.', ',')}"><select class="cc"><option value="bebida" ${it.categoria === 'bebida' ? 'selected' : ''}>Bebida</option><option value="componente" ${it.categoria === 'componente' ? 'selected' : ''}>Componente</option></select></div></div>`; }).join('')}</div>`;
       $$('.clr', el).forEach(r => { const s2 = $('.cp', r), c = $('.cc', r); const t = () => { c.hidden = !!s2.value; r.classList.toggle('existe', !!s2.value); }; s2.onchange = t; t(); $('input[type=checkbox]', r).onchange = () => { r.classList.toggle('off', !$('input[type=checkbox]', r).checked); info(); }; });
@@ -2111,16 +2184,18 @@ function colarListaPrecos(textoInicial) {
     if (textoInicial) { $('#clTxt', el).value = textoInicial; setTimeout(() => $('#clLer', el).click(), 30); }
     $('#clOk', el).onclick = () => {
       if (!dados) return;
-      const local = $('#clMerc', el).value.trim(), data = $('#clData', el).value || hoje();
-      if (!local && !confirm('Salvar sem o nome do mercado?')) return;
-      let novos = 0, n = 0;
+      const localGeral = $('#clMerc', el).value.trim(), data = $('#clData', el).value || hoje();
+      if (!localGeral && !$('.cmk', el) && !confirm('Salvar sem o nome do mercado?')) return;
+      const local = localGeral;
+      let novos = 0, n = 0; const criados = {};   // mesmo item novo em dois mercados: cria uma vez só
       store.batch(() => {
         $$('.clr', el).forEach(r => {
           if (!$('input[type=checkbox]', r).checked) return;
           const it = dados.itens[+r.dataset.k], v = num($('.cpr', r).value), nome = $('.cn', r).value.trim(); if (!(v > 0) || !nome) return;
-          let pid = $('.cp', r).value;
-          if (!pid) { pid = store.add('produtos', { nome, categoria: $('.cc', r).value, unidade: it.unidade, volumeMl: it.volumeMl, estoque: 0, custoMedio: 0, minimo: 0, criadoEm: Date.now() }); novos++; }
-          store.add('cotacoes', { produtoId: pid, nome, local, valorUnit: r2(v), data, obs: it.obs, criadoEm: Date.now() + n, por: nomeUsuario() }); n++;
+          let pid = $('.cp', r).value || criados[normaliz2(nome)];
+          if (!pid) { pid = criados[normaliz2(nome)] = store.add('produtos', { nome, categoria: $('.cc', r).value, unidade: it.unidade, volumeMl: it.volumeMl, porEmbalagem: it.porEmbalagem || 0, estoque: 0, custoMedio: 0, minimo: 0, criadoEm: Date.now() }); novos++; }
+          const loc = $('.cmk', r) ? $('.cmk', r).value.trim() : local;
+          store.add('cotacoes', { produtoId: pid, nome, local: loc, valorUnit: r2(v), data, obs: it.obs, criadoEm: Date.now() + n, por: nomeUsuario() }); n++;
         });
         registrar('Colou lista de preços', `${n} preço(s)${local ? ' de ' + local : ''}${novos ? ', ' + novos + ' item(ns) novo(s)' : ''}`);
       });
@@ -2185,7 +2260,7 @@ function formCotacao(q, pre) {
       <label class="f"><span id="qRot">Preço de 1 unidade (R$)</span><input name="valor" inputmode="decimal" value="${q.valorUnit ? inNum(q.valorUnit) : ''}" placeholder="0,00"></label>
       <div class="small muted" id="qComp" style="margin:-4px 2px 10px"></div>
       <label class="f">Observação (opcional)<input name="obs" value="${esc(q.obs || '')}" placeholder="Ex.: promoção até sábado, só no atacado (6 un)"></label>
-      ${novo ? '' : '<button type="button" class="btn danger sm" id="delQ">Apagar este preço</button>'}
+      ${novo ? '' : '<div class="btns"><button type="button" class="btn sec sm" id="qComprar">🛒 Comprei este item</button><button type="button" class="btn danger sm" id="delQ">Apagar este preço</button></div>'}
       <div class="sfoot">${novo ? '<button type="button" class="btn sec" id="qMais">Salvar e anotar outro</button>' : '<span></span>'}<button class="btn big">Salvar preço</button></div>
     </form>`, (el, sh) => {
     const f = $('#fq', el);
@@ -2210,6 +2285,7 @@ function formCotacao(q, pre) {
     };
     f.onsubmit = e => { e.preventDefault(); salvar(false); };
     const mais = $('#qMais', el); if (mais) mais.onclick = () => salvar(true);
+    if (!novo) $('#qComprar', el).onclick = () => { sh.close(); setTimeout(() => formCompra(null, { local: q.local || '', itens: [{ produtoId: q.produtoId, nome: q.nome, qtd: 1, valorUnit: q.valorUnit }] }), 80); };
     if (!novo) $('#delQ', el).onclick = () => { if (confirm('Apagar este preço anotado?')) { store.batch(() => { store.remove('cotacoes', q.id); registrar('Apagou preço anotado', `${q.nome || ''} · ${brl(q.valorUnit)}`); }); sh.close(); toast('Preço apagado'); } };
   });
 }
@@ -2529,7 +2605,8 @@ function vDrinks() {
     corpo = !state.drinks.length
       ? `<div class="card empty"><div style="font-size:36px">🍹</div><b>Nenhum drink ainda</b><p class="small">Toque em <b>＋ Drink</b>, dê um nome e escolha os itens do estoque que vão nele, com a quantidade de uma dose. Depois é só escolher os drinks no cardápio do evento.</p></div>`
       : !D.length ? '<div class="empty">Nenhum drink neste filtro</div>'
-      : `<div class="dgrid">${D.map(d => { const x = st[d.id]; return `<button class="card drink" data-dk="${d.id}"><div class="dh"><b>${esc(d.nome)}</b>${tagDrink(d)}</div>
+      : `<div class="dgrid">${D.sort((a, b) => (a.familia || a.nome).localeCompare(b.familia || b.nome, 'pt-BR') || (a.familia ? 1 : 0) - (b.familia ? 1 : 0) || byNome(a, b)).map(d => { const x = st[d.id]; const nf = state.drinks.filter(o => (o.familia || o.nome) === (d.familia || d.nome)).length; return `<button class="card drink" data-dk="${d.id}"><div class="dh"><b>${esc(d.nome)}</b>${tagDrink(d)}</div>
+          ${nf > 1 ? `<div class="small" style="color:var(--acc);margin:-2px 0 2px">🍓 ${esc(d.familia || d.nome)} · ${nf} sabores</div>` : ''}
           <div class="small muted">${esc(descreveReceita(d)) || 'Sem itens'}</div>
           <div class="dn"><span>Custo por dose <b>${brl(custoDose(d))}</b></span>${x ? `<span>Saiu em <b>${x.eventos}</b> evento(s)</span>` : '<span class="muted">Ainda não usado em evento</span>'}</div></button>`; }).join('')}</div>`;
   } else {
@@ -2555,12 +2632,14 @@ function vDrinks() {
 }
 
 // criar / editar drink: nome, com ou sem álcool, itens de uma dose
-function formDrink(d, onSaved) {
-  const novo = !d; d = d || { nome: '', alcoolico: true, itens: [] };
+// unidade que já vem escolhida na receita: ml para bebida, unidade para o que vem em pacote/bandeja
+const prefUn = un => un.find(u => u.id === 'ml') || un.find(u => u.id === 'uni') || un.find(u => u.id === 'g') || un.find(u => u.id === 'base') || un[un.length - 1];
+function formDrink(d, onSaved, modelo) {
+  const novo = !d; d = d || (modelo ? { nome: modelo.nome, alcoolico: modelo.alcoolico !== false, itens: (modelo.itens || []).map(i => ({ ...i })), obs: modelo.obs || '', familia: modelo.familia } : { nome: '', alcoolico: true, itens: [] });
   const opcoesProd = sel => `<option value="">Escolha o item…</option>` + ['bebida', 'componente'].map(cat => `<optgroup label="${cat === 'bebida' ? 'Bebidas' : 'Componentes'}">${state.produtos.filter(p => p.categoria === cat).sort(byNome).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</optgroup>`).join('');
   const linha = i => {
     const p = prod(i.produtoId), un = unidadesDe(p);
-    const uSel = un.find(u => u.nome === i.unidadeInformada) || un.find(u => u.id === 'ml') || un[un.length - 1];
+    const uSel = un.find(u => u.nome === i.unidadeInformada) || prefUn(un);
     return `<div class="ing"><select data-k="p">${opcoesProd(i.produtoId)}</select><input data-k="q" inputmode="decimal" placeholder="Qtd" value="${inNum(i.qtdInformada ?? i.qtd ?? '')}">
       <select data-k="u">${un.map(u => `<option value="${u.id}" ${uSel && u.id === uSel.id ? 'selected' : ''}>${esc(u.nome)}</option>`).join('') || '<option value="base">—</option>'}</select><button type="button" class="rm" data-rm="1" aria-label="Tirar">✕</button></div>`;
   };
@@ -2573,7 +2652,8 @@ function formDrink(d, onSaved) {
       <div id="ings">${(d.itens.length ? d.itens : [{}]).map(linha).join('')}</div>
       <div class="btns" style="margin-top:6px"><button type="button" class="btn sec sm" id="addIng">＋ Adicionar item</button><button type="button" class="btn sec sm" id="novoProd">＋ Cadastrar item novo</button></div>
       <label class="f" style="margin-top:12px">Como preparar (opcional)<textarea name="obs" rows="2" placeholder="Ex.: macerar o limão com açúcar, completar com gelo">${esc(d.obs || '')}</textarea></label>
-      ${novo ? '' : '<button type="button" class="btn danger sm" id="delD">Excluir drink</button>'}
+      ${novo ? '' : `<div class="btns"><button type="button" class="btn sec sm" id="sabD">🍓 Criar sabores</button><button type="button" class="btn sec sm" id="dupD">📄 Duplicar</button><button type="button" class="btn danger sm" id="delD">Excluir</button></div>
+        <p class="small muted">Criar sabores: faz vários drinks iguais a este trocando só um item (ex.: o limão por morango, maracujá, kiwi…).</p>`}
       <div class="sfoot"><div><small class="muted">Custo por dose</small><div id="cDose" class="num"></div></div><button class="btn big">Salvar drink</button></div>
     </form>`, (el, sh) => {
     const f = $('#fd', el); let alc = d.alcoolico !== false;
@@ -2585,9 +2665,14 @@ function formDrink(d, onSaved) {
     }).filter(Boolean);
     const custo = () => $('#cDose', el).textContent = brl(custoDose({ itens: ler() }));
     const liga = r => {
-      $('[data-k=p]', r).onchange = () => { const p = prod($('[data-k=p]', r).value); const un = unidadesDe(p); const pref = un.find(u => u.id === 'ml') || un[un.length - 1];
-        $('[data-k=u]', r).innerHTML = un.map(u => `<option value="${u.id}" ${pref && u.id === pref.id ? 'selected' : ''}>${esc(u.nome)}</option>`).join(''); custo(); };
-      $('[data-k=q]', r).oninput = custo; $('[data-k=u]', r).onchange = custo;
+      const opcoesUn = (p, selId) => { const un = unidadesDe(p); const pref = un.find(u => u.id === selId) || prefUn(un); $('[data-k=u]', r).innerHTML = un.map(u => `<option value="${u.id}" ${pref && u.id === pref.id ? 'selected' : ''}>${esc(u.nome)}</option>`).join(''); };
+      $('[data-k=p]', r).onchange = () => { opcoesUn(prod($('[data-k=p]', r).value)); custo(); };
+      $('[data-k=q]', r).oninput = custo;
+      $('[data-k=u]', r).onchange = () => {
+        const p = prod($('[data-k=p]', r).value);
+        if ($('[data-k=u]', r).value === 'uni?' && p) { opcoesUn(p); perguntarEmbalagem(p, () => { opcoesUn(prod(p.id), 'uni'); custo(); }); return; }
+        custo();
+      };
       $('[data-rm]', r).onclick = () => { r.remove(); if (!$('.ing', el)) addLinha({}); custo(); };
     };
     const addLinha = i => { $('#ings', el).insertAdjacentHTML('beforeend', linha(i)); const r = $$('.ing', el).pop(); liga(r); return r; };
@@ -2598,12 +2683,93 @@ function formDrink(d, onSaved) {
       e.preventDefault();
       const itens = ler(); if (!f.nome.value.trim()) return toast('Dê um nome ao drink');
       if (!itens.length) return toast('Escolha pelo menos um item com quantidade');
-      const nd = { nome: f.nome.value.trim(), alcoolico: alc, itens, obs: f.obs.value.trim(), criadoEm: d.criadoEm || Date.now(), por: d.por || nomeUsuario() };
+      const nd = { nome: f.nome.value.trim(), alcoolico: alc, itens, obs: f.obs.value.trim(), familia: d.familia || '', criadoEm: d.criadoEm || Date.now(), por: d.por || nomeUsuario() };
       let id;
       store.batch(() => { if (novo) id = store.add('drinks', nd); else { id = d.id; store.update('drinks', d.id, nd); } registrar(novo ? 'Criou drink' : 'Editou drink', `${nd.nome} · ${descreveReceita(nd)}`); });
       sh.close(); toast('Drink salvo ✔'); if (onSaved) onSaved(id);
     };
+    if (!novo) $('#sabD', el).onclick = () => { sh.close(); setTimeout(() => formSabores(drinkPor(d.id) || d), 80); };
+    if (!novo) $('#dupD', el).onclick = () => { sh.close(); setTimeout(() => formDrink(null, null, { ...(drinkPor(d.id) || d), nome: d.nome + ' (cópia)' }), 80); };
     if (!novo) $('#delD', el).onclick = () => { if (confirm('Excluir o drink "' + d.nome + '"? Os eventos que já usaram continuam com o nome dele.')) { store.batch(() => { store.remove('drinks', d.id); registrar('Excluiu drink', d.nome); }); sh.close(); toast('Drink excluído'); } };
+  });
+}
+
+// sabores: copia a receita trocando um item (ex.: Caipirinha de limão -> de morango, de maracujá...)
+const nomeCurto = n => String(n || '').replace(/\s*\d+(?:[.,]\d+)?\s*(ml|l|lt|kg|g|un)\b.*$/i, '').trim();
+function nomeSabor(base, itemTroca, novoItem) {
+  const velho = nomeCurto(prod(itemTroca.produtoId)?.nome || itemTroca.nome), novo = nomeCurto(novoItem.nome);
+  const re = new RegExp(velho.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  if (velho && re.test(base.nome)) return base.nome.replace(re, novo.toLowerCase());
+  return `${base.familia || base.nome} de ${novo.toLowerCase()}`;
+}
+// nome do grupo: "Caipirinha de limão" trocando o limão -> "Caipirinha"
+function familiaDe(base, itemTroca) {
+  if (base.familia) return base.familia;
+  const velho = nomeCurto(prod(itemTroca.produtoId)?.nome || itemTroca.nome);
+  const f = velho ? base.nome.replace(new RegExp('\\s*(?:de|com|da|do)?\\s*' + velho.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i'), '').trim() : '';
+  return f || base.nome;
+}
+function formSabores(base) {
+  const itens = base.itens || [];
+  if (!itens.length) return toast('Esse drink ainda não tem itens');
+  // sugere trocar o componente (a fruta), não a bebida
+  let iTroca = Math.max(0, itens.findIndex(i => prod(i.produtoId)?.categoria === 'componente'));
+  const opcoesProd = sel => `<option value="">Escolha…</option>` + ['componente', 'bebida'].map(cat => `<optgroup label="${cat === 'bebida' ? 'Bebidas' : 'Componentes'}">${state.produtos.filter(p => p.categoria === cat).sort(byNome).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.nome)}</option>`).join('')}</optgroup>`).join('');
+  const linhaSab = () => `<div class="sab"><select data-k="p">${opcoesProd('')}</select><input data-k="q" inputmode="decimal" placeholder="Qtd"><select data-k="u"><option value="">—</option></select><input data-k="n" placeholder="Nome do drink"><button type="button" class="rm" aria-label="Tirar">✕</button></div>`;
+  openSheet('🍓 Sabores de ' + base.nome, `
+    <form id="fsab">
+      <p class="small muted" style="margin-top:-6px">Os sabores usam a mesma receita de <b>${esc(base.nome)}</b>, trocando só um item. Cada sabor vira um drink, que dá para escolher no cardápio.</p>
+      <label class="f">Qual item muda em cada sabor?<select name="troca">${itens.map((i, k) => `<option value="${k}" ${k === iTroca ? 'selected' : ''}>${esc(prod(i.produtoId)?.nome || i.nome)} (${fmtN(i.qtdInformada ?? i.qtd)} ${esc(i.unidadeInformada || '')})</option>`).join('')}</select></label>
+      <h3>Sabores</h3>
+      <div id="sabs">${linhaSab()}${linhaSab()}</div>
+      <div class="btns" style="margin-top:6px"><button type="button" class="btn sec sm" id="sabMais">＋ Outro sabor</button><button type="button" class="btn sec sm" id="sabNovoItem">＋ Item que ainda não existe</button></div>
+      <div class="sfoot"><span class="small muted" id="sabInfo"></span><button class="btn big">Criar sabores</button></div>
+    </form>`, (el, sh) => {
+    const f = $('#fsab', el);
+    const troca = () => itens[+f.troca.value];
+    const preencheUn = (r, manterNome) => {
+      const p = prod($('[data-k=p]', r).value), t = troca(); if (!p) { $('[data-k=u]', r).innerHTML = '<option value="">—</option>'; return; }
+      const un = unidadesDe(p), pref = un.find(u => u.nome === t.unidadeInformada) || prefUn(un);
+      $('[data-k=u]', r).innerHTML = un.map(u => `<option value="${u.id}" ${pref && u.id === pref.id ? 'selected' : ''}>${esc(u.nome)}</option>`).join('');
+      if (!$('[data-k=q]', r).value && pref && pref.nome === t.unidadeInformada) $('[data-k=q]', r).value = inNum(t.qtdInformada ?? t.qtd);   // só copia se for a mesma unidade
+      if (!manterNome || !$('[data-k=n]', r).value) $('[data-k=n]', r).value = nomeSabor(base, t, p);
+    };
+    const info = () => { const n = $$('.sab', el).filter(r => $('[data-k=p]', r).value).length; $('#sabInfo', el).textContent = n ? n + ' sabor(es)' : ''; };
+    const liga = r => {
+      $('[data-k=p]', r).onchange = () => { preencheUn(r); info(); };
+      $('[data-k=u]', r).onchange = () => { const p = prod($('[data-k=p]', r).value); if ($('[data-k=u]', r).value === 'uni?' && p) perguntarEmbalagem(p, () => { preencheUn(r, true); const o = $('[data-k=u] option[value="uni"]', r); if (o) o.selected = true; }); };
+      $('.rm', r).onclick = () => { r.remove(); if (!$('.sab', el)) addLinha(); info(); };
+    };
+    const addLinha = () => { $('#sabs', el).insertAdjacentHTML('beforeend', linhaSab()); const r = $$('.sab', el).pop(); liga(r); return r; };
+    $$('.sab', el).forEach(liga);
+    f.troca.onchange = () => $$('.sab', el).forEach(r => { $('[data-k=q]', r).value = ''; preencheUn(r); });
+    $('#sabMais', el).onclick = () => $('[data-k=p]', addLinha()).focus();
+    $('#sabNovoItem', el).onclick = () => formProduto(null, id => {
+      const vazia = $$('.sab', el).find(r => !$('[data-k=p]', r).value) || addLinha();
+      $$('.sab [data-k=p]', el).forEach(s2 => { const v = s2.value; s2.innerHTML = opcoesProd(v); });
+      $('[data-k=p]', vazia).value = id; preencheUn(vazia); info();
+    });
+    f.onsubmit = e => {
+      e.preventDefault();
+      const t = troca(), k = +f.troca.value; const novos = [];
+      for (const r of $$('.sab', el)) {
+        const p = prod($('[data-k=p]', r).value); if (!p) continue;
+        const q = num($('[data-k=q]', r).value); if (!(q > 0)) return toast('Coloque a quantidade de ' + p.nome);
+        const u = unidadesDe(p).find(x => x.id === $('[data-k=u]', r).value);
+        if (!u || !(u.fator > 0)) return toast('Escolha a unidade de ' + p.nome);
+        const nome = $('[data-k=n]', r).value.trim() || nomeSabor(base, t, p);
+        if (state.drinks.some(d => d.nome.toLowerCase() === nome.toLowerCase())) return toast('Já existe um drink chamado "' + nome + '"');
+        const its = base.itens.map((i, j) => j === k ? { produtoId: p.id, nome: p.nome, qtd: r3(q * u.fator), qtdInformada: q, unidadeInformada: u.nome } : { ...i });
+        novos.push({ nome, alcoolico: base.alcoolico !== false, itens: its, obs: base.obs || '', familia: familiaDe(base, t), criadoEm: Date.now() + novos.length, por: nomeUsuario() });
+      }
+      if (!novos.length) return toast('Escolha pelo menos um sabor');
+      store.batch(() => {
+        if (!base.familia) store.update('drinks', base.id, { familia: familiaDe(base, t) });
+        novos.forEach(n => store.add('drinks', n));
+        registrar('Criou sabores', `${base.nome}: ${novos.map(n => n.nome).join(', ')}`);
+      });
+      sh.close(); toast(novos.length + ' sabor(es) criado(s) ✔');
+    };
   });
 }
 
